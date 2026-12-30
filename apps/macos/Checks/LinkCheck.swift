@@ -12,7 +12,7 @@ struct LinkCheck {
             guard CommandLine.arguments.count == 2,
                   let enrollment = try Enrollment.load(for: .rehearsal) else { throw LinkError.configuration }
             let action = CommandLine.arguments[1]
-            guard ["prepare", "send-sample", "inspect"].contains(action) else { throw LinkError.invalid }
+            guard ["prepare", "read", "send-sample", "inspect"].contains(action) else { throw LinkError.invalid }
             stage = "private bookmark"
             let vault = try DesktopVault(enrollment.stream)
             let client = try DesktopSession(stream: enrollment.stream, checkpoint: vault.load(), save: vault.save)
@@ -34,7 +34,13 @@ struct LinkCheck {
             try await exchange(.read)
             guard client.visible, !client.composing, !client.behind,
                   client.rows.first?.body == "Fictional connection check only" else { throw LinkError.invalid }
-            if action == "send-sample" {
+            if action == "read" {
+                stage = "second read on the same channel"
+                try await exchange(.read)
+                guard client.rows.count == 1, client.mayClaim, !client.composing,
+                      client.status == .idle, client.outcome == nil else { throw LinkError.invalid }
+                print("Two authenticated reads on one channel. No claim or submission.")
+            } else if action == "send-sample" {
                 stage = "initial scope"
                 guard client.rows.count == 1, client.draft.isEmpty, client.outcome == nil,
                       client.status == .idle, client.mayClaim else { throw LinkError.invalid }

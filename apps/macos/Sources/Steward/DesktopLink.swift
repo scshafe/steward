@@ -96,7 +96,11 @@ final class DesktopLink: @unchecked Sendable {
                     try input.write(contentsOf: bytes + Data([10]))
                     var result = Data()
                     while result.count < 524288 {
-                        guard let data = try output.read(upToCount: 16384), !data.isEmpty else { throw LinkError.offline }
+                        // A macOS pipe read(upToCount:) can wait for the full
+                        // count or EOF. The SSH peer keeps its channel open
+                        // between small replies, so consume available bytes.
+                        let data = output.availableData
+                        guard !data.isEmpty else { throw LinkError.offline }
                         result.append(data)
                         if let end = result.firstIndex(of: 10) {
                             guard end == result.count - 1, result.count <= 524288 else { throw LinkError.invalid }
@@ -159,6 +163,7 @@ final class DesktopVault {
         guard bytes.count <= 400_000,
               let sealed = try AES.GCM.seal(bytes, using: key, authenticating: scope).combined else { throw LinkError.locked }
         try sealed.write(to: file, options: .atomic)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
         let handle = try FileHandle(forWritingTo: file)
         defer { try? handle.close() }
         try handle.synchronize()

@@ -157,7 +157,8 @@ and a distinct `purpose:rehearsal` device enrollment. Never mount the SDK or
 worktree. The manager accepts one fixed sample, even on the rejection path.
 Build `Checks/LinkCheck.swift` with the same `DesktopLink.swift` and
 `StewardCore` as the app. `prepare` creates the encrypted bookmark without
-connecting. `send-sample` explicitly submits once and exits while streaming.
+connecting. `read` requires two small responses on the same still-open SSH
+channel. `send-sample` explicitly submits once and exits while streaming.
 Launch `inspect` in a new process after completion to check the original receipt
 and draft. Never repeat `send-sample` on an interrupted check. This test does
 not exercise the separate Pi fault matrix or grant live access.
