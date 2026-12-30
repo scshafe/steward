@@ -8,3 +8,8 @@ node_modules/
 state/
 *.jsonl
 .pi/
+apps/macos/.build/
+apps/macos/.swiftpm/
+*.xcuserstate
+xcuserdata/
+.DS_Store

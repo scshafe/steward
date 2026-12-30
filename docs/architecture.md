@@ -1,11 +1,19 @@
 # One conversation, many projects
 
-The owner should be able to say “fix the shipping bug”, close the phone and
-ask about something else on a computer. The project gets the task, not a
+The owner should be able to say “fix the shipping bug”, close the laptop and
+return to the conversation without losing work. The project gets the task, not a
 copy of the owner's entire conversation. The owner can inspect the evidence
 before deciding what happens to the proposed change.
 
-## Implemented: local owner conversation
+## Mac first: separate the window from the session
+
+[The native prototype](../apps/macos/README.md) has a portable Swift session
+projection and a SwiftUI shell. It renders fictional events only. It neither
+opens the terminal's SQLite store nor drives Pi. The [proposed manager and
+reconnect contract](mac-sessions.md) separates client lifetime, event replay,
+writer ownership and unresolved submissions. Reconnect is a read, not a send.
+
+## Implemented: local terminal conversation
 
 `chat.mjs` opens one `conversation.sqlite` in an owner-only directory. One
 writer and local read-only companions can share it. `src/conversation.mjs` owns the transcript,
@@ -267,7 +275,7 @@ paid credits. The owner must verify those account controls before opting in.
 ## Target architecture
 
 ```text
-phone / desktop ── authenticated conversation service ── private history and decisions
+Mac / later iOS ── authenticated conversation service ── private history and decisions
                                 │
                     policy and resource checks
                                 │
@@ -303,25 +311,8 @@ verify a live turn, restart and recall, a scoped delegation and a declined
 review end to end, with a rollback path. History import and recurring work
 are separate opt-in decisions, never side effects of starting a chat.
 
-1. **Offline delegation (implemented).** Exercise restart, duplicate request,
-   quota hold, review and owner decision with fictional workers.
-2. **Pi adapter (opt-in chat only).** Verify the subscription on a fictional
-   fixture after checking account spending controls. Keep workers separate;
-   exercise denied tools, quota stops and interruptions without fallback.
-3. **Continuous chat (local slice implemented).** Tests force compaction
-   mid-task and restart; two local clients see the same history and one pending
-   decision. Verify live continuity on the desktop first. Authenticated device
-   sync is a separate gate before remote use.
-4. **Project pilot.** Add scoped worker identities, configurable role/model
-   policies, receipts and recovery. Run a failing test in a disposable checkout,
-   have another worker review the patch, and prove a decline prevents application.
-5. **Native iOS.** Start with the same conversation, live task progress and
-   decision inbox. Repeat the pilot from a phone, including offline resend.
-   Then add voice, rich cards, direct project chat, sharing and widgets.
-6. **Personal memory and initiative.** Extend the explicit owner-only records
-   to authorized sources and project scopes. Connect related entities, flag
-   conflicts and propagate edits and deletions into derived records. Separate
-   proactive suggestions from approved work. Expose memory and resource controls.
-7. **Opt-in migration.** Compare results and costs in one real project first.
-   Move projects individually with a rollback path. Keep exactly one active
-   coordinator for any recurring work throughout a handoff.
+The earlier offline delegation, opt-in terminal chat and local continuity
+exercises remain separate from Mac milestones. Build and review the native
+client before simulated reconnect, then consider an isolated adapter. Multiple
+projects and personal orchestration precede the iOS client. Use the roadmap
+for the current sequence; no interface change itself transfers authority.

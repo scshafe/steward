@@ -3,12 +3,18 @@
 A self-hosted personal chief of staff. Talk in one continuous conversation,
 delegate to project teams and come back to decisions and evidence.
 
-**Local terminal prototype.** One conversation persists across restarts. By
+**Mac first.** [View the three window studies](apps/macos/study.svg) ·
+[Build the native prototype](apps/macos/README.md) · [Review the design](apps/macos/DESIGN.md).
+Chat, Terminal and Split share the same fictional session. The prototype is
+in memory only; [persistent sessions and reconnect](docs/mac-sessions.md) are
+planned separately. No Mac backend, live Pi attachment or remote setup.
+
+**Separate local terminal prototype.** One conversation persists across restarts. By
 default a deterministic responder acknowledges messages and links memory IDs.
 [Opt-in Pi chat](#opt-in-pi-chat) uses the ChatGPT subscription route. Neither
 mode runs project tasks, imports history or replaces a running coordinator.
 
-[Start a parallel desktop conversation](docs/terminal.md) · [Readiness checklist](docs/readiness.md) · [Phased roadmap](docs/roadmap.md)
+[Terminal pilot instructions](docs/terminal.md) · [Readiness checklist](docs/readiness.md) · [Phased roadmap](docs/roadmap.md)
 
 ## Try the offline conversation
 

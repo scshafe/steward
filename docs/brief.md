@@ -4,15 +4,25 @@ Steward is a self-hosted personal chief of staff. One conversation follows the
 owner between phone and computer. The owner describes a goal, can see who is
 working on it, and returns to the same conversation for decisions and results.
 
-## First milestone: one complete delegation
+## Current priority: Mac first
 
-In a fictional project, ask Steward from a phone to fix a failing test. A
+Build a [native Mac conversation window](../apps/macos/README.md) before iOS.
+Chat, structured Terminal and adjustable Split are projections of one session.
+The Mac must stay open through connectivity loss; drafts, reading position and
+missed events must survive reconnect without replaying uncertain requests.
+Keep models and persistent agents on the server. Start with a fictional,
+in-memory prototype, then rehearse persistence and reconnect before integrating.
+See the [milestones](roadmap.md) and [session ownership model](mac-sessions.md).
+
+## Longer-term acceptance: one complete delegation
+
+In a fictional project, ask Steward to fix a failing test. A
 project brain assigns an implementer and an independent reviewer. The owner
 can keep chatting, disconnect, and return on another device to see the result,
 the review and the test evidence. A declined change stays declined.
 
 Prove that the task survives a server restart and context compaction. A
-duplicate phone submission must not dispatch twice. If execution was interrupted
+duplicate client submission must not dispatch twice. If execution was interrupted
 after a possible side effect, reconcile the outcome before continuing. A quota
 stop must preserve work without silently changing models or incurring charges.
 

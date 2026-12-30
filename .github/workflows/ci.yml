@@ -29,3 +29,9 @@ jobs:
       - name: Verify (dev.toml [verify] command)
         run: |
           node --test
+      - name: Test portable Swift model and parse UI sources (not a Mac build)
+        working-directory: apps/macos
+        run: |
+          swift test
+          swiftc -frontend -parse Sources/Steward/*.swift
+          sh -n preview

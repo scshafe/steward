@@ -5,6 +5,11 @@ including coordination, production and recurring work. Only the owner may
 approve a change of responsibility. A successful chat, test suite or review
 does not grant that approval.
 
+The [native Mac prototype](../apps/macos/README.md) is a separate, fictional
+UI study. The checks below concern the protocol, rehearsals and terminal, not
+a verified Mac build, reconnection service or deployment. Keep the known
+recovery and identity requirements in force for protected integration.
+
 ## Independent review and follow-up
 
 Independent review of `3423b67` confirmed the 38 baseline tests and `dev check .`
@@ -209,7 +214,7 @@ owner decision. Record remaining exclusions rather than assuming parity.
   restore encrypted independent backups on a clean host, verify deletion
   policy and reconcile changes after the snapshot. Rehearse returning control
   to the prior coordinator before retiring any path.
-- [ ] **Desktop and iOS:** authenticated sync across both, offline resend,
+- [ ] **Mac, then iOS:** authenticated sync, unsent draft recovery without replay,
   decision inbox, evidence, accessibility, lost-device revocation and safe
   notifications. Test ordering and stale approvals after reconnection.
 - [ ] **Owner approval:** review evidence, remaining risks, transition order,
