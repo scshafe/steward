@@ -27,9 +27,14 @@ recovery and identity requirements in force for protected integration.
   Node tests and clean `dev check .`. Nine additional Swift scenarios and
   independent manager probes identified remaining gaps. The four original
   reports concerned `6a9313b`; two narrowed on retest, none was fully closed.
-- [ ] Independently retest the [eight review areas](../apps/macos/REHEARSAL.md#independent-review-matrix)
-  on the new revision. In particular, verify the new Mac-specific CryptoKit
-  path and delayed native menus only after separate approval. Full keyboard,
+- [x] Independent Linux retest of `08a9622f32390d52b9715bb423dc3c3add72ad4e`:
+  111/111 Node tests, 44/44 portable Swift tests, green CI and additional
+  probes. [Areas 1–7](../apps/macos/REHEARSAL.md#independent-review-matrix)
+  resolved within the fictional boundary only. Area 8 remains open.
+- [ ] Independently retest outstanding erasure promises, superseded reader
+  ownership and delayed callbacks on current bindings after reauthorization.
+  Verify the Mac-specific CryptoKit path and delayed native menus only after
+  separate approval. Full keyboard,
   layout, reading-position, accessibility and performance review remains open.
 - [ ] Before protected integration, retain the outstanding recovery checks below,
   independently establish durable, unambiguous rejection receipts and verify
@@ -39,7 +44,11 @@ recovery and identity requirements in force for protected integration.
 - [x] Isolated offline SDK testing approved and [rehearsed](offline-pi.md)
   with invented sessions and a fake model only. Active-leaf restoration was
   necessary even with an unchanged file. No incumbent inspection or transfer.
-- [ ] Independently review isolation, parity, controller loss and hold handling.
+- [x] Separate [offline candidate](host-candidate.md): 14 scripted cases,
+  including manager and worker exits at distinct barriers, read-only recovery
+  and replacement of a v2 reader with an independent v1 process. Not a service.
+- [ ] Independently review isolation, artifact provenance, full prompt/effort,
+  persisted ancestry, controller fencing, call accounting, holds and teardown.
   Provisioning, device enrollment, live reads, provider invocation, scoped
   external writes and cutover remain separate, unapproved decisions.
 

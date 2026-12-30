@@ -17,6 +17,18 @@ public enum Route: String, CaseIterable {
 
 public struct Event: Identifiable, Equatable {
     public enum Kind: String, Codable { case owner = "You", answer = "Steward", tool = "Tool", proposal = "Suggestion" }
+    // Ephemeral action provenance. Never restore a disclosure grant from disk.
+    struct Origin: Equatable {
+        let stream: SessionStream
+        let reader: UUID
+        let disclosure: UUID
+    }
+    struct Access: Equatable {
+        let origin: Origin
+        let insertion: UUID
+        let revision: UUID
+    }
+    var access: Access?
     public let id: Int
     public let time: String
     public let kind: Kind
@@ -45,7 +57,10 @@ public struct Conversation: Identifiable {
     public let title: String
     private var samples: [Event]
     public private(set) var exercise: DevelopmentExercise?
-    public var events: [Event] { exercise?.view.events ?? samples }
+    public var events: [Event] {
+        guard let exercise else { return samples }
+        return exercise.hidden ? [] : exercise.view.events
+    }
     public var mode = Mode.chat
     private var localAnchor: Event.ID?
     public var anchor: Event.ID? {
@@ -70,7 +85,7 @@ public struct Conversation: Identifiable {
     }
     public var preview = false
     public var canPost: Bool {
-        if let exercise { return exercise.view.canSubmit && !exercise.stopped }
+        if let exercise { return exercise.isCurrent && exercise.view.canSubmit && !exercise.stopped }
         return !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
     public var activity: [Event] { events.filter { $0.kind == .tool } }
@@ -91,6 +106,27 @@ public struct Conversation: Identifiable {
     public mutating func simulate(_ action: DevelopmentExercise.Action) {
         exercise?.apply(action)
         if exercise?.hidden == true { raw.removeAll(); expanded.removeAll() }
+    }
+
+    public mutating func simulate(_ action: DevelopmentExercise.Action, from reader: DevelopmentExercise) {
+        guard exercise?.matches(reader) == true else { return }
+        simulate(action)
+    }
+
+    // Continuous native editing can emit several keystrokes per render.
+    // Reuse the binding only in the same reader, disclosure and composition.
+    public mutating func updateDraft(_ text: String, from snapshot: Conversation) {
+        guard snapshot.id == id else { return }
+        if let previous = snapshot.exercise {
+            guard exercise?.sameComposition(as: previous) == true else { return }
+        } else if exercise != nil { return }
+        draft = text
+    }
+
+    public func acceptsEditor(_ snapshot: Conversation) -> Bool {
+        guard snapshot.id == id, snapshot.draft.utf8.elementsEqual(draft.utf8) else { return false }
+        if let reader = snapshot.exercise { return exercise?.matches(reader) == true }
+        return exercise == nil
     }
 
     public func label(for event: Event) -> String {
@@ -128,10 +164,17 @@ public struct Conversation: Identifiable {
         return samples.contains(event) ? event.source : nil
     }
 
+    public func code(for event: Event, block index: Int) -> String? {
+        guard source(for: event) != nil, event.blocks.indices.contains(index),
+              case let .code(_, text) = event.blocks[index] else { return nil }
+        return text
+    }
+
     @discardableResult public mutating func startDraft(from event: Event, reply: Bool = false) -> Bool {
         guard draft.isEmpty, event.kind != .tool, let text = source(for: event) else { return false }
         preview = false
-        draft = reply ? "Regarding “\(event.title)”: " : text
+        let next = reply ? "Regarding “\(event.title)”: " : text
+        if exercise == nil { draft = next } else { exercise?.edit(next, newComposition: true) }
         return true
     }
 

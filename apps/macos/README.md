@@ -78,9 +78,12 @@ by this checklist.
    admission** plus **Drop next acknowledgement**. Enter B after handing off A.
    On reconnection expect a rejection, no run and B intact. Clear B yourself
    before explicitly restoring A as a new draft. Restore must not submit it.
-5. Exercise delayed Edit and Copy actions (including a code block) across
-   withdrawal or row replacement where possible. Expect no draft or pasteboard
-   changes. Report cases where native menus prevent reproducing the timing.
+5. Exercise delayed Edit and Copy actions (including a code block) on the
+   **current** window after reader replacement and withdrawal followed by
+   restoration, even when the row looks identical. Expect no draft or pasteboard
+   changes. Fresh actions should work. Check continuous typing through ticks,
+   preview, scrolling and switching sessions. Report cases where native menus
+   prevent reproducing the timing.
 
 This is not real connectivity. The demo clock lives in the window, not on a
 remote host. Do not test actual client replacement with valuable drafts.

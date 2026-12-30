@@ -33,7 +33,7 @@ struct CopyButton: View {
 struct MarkdownBody: View {
     let blocks: [Block]
     let size: CGFloat
-    let canCopy: () -> Bool
+    let copyCode: (Int) -> String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -52,7 +52,7 @@ struct MarkdownBody: View {
                         inline(text)
                     }
                 case let .code(language, body):
-                    CodeBlock(language: language, source: body, size: size, canCopy: canCopy)
+                    CodeBlock(language: language, source: body, size: size, copy: { copyCode(index) })
                 case let .table(rows):
                     table(rows)
                 }
@@ -88,7 +88,7 @@ private struct CodeBlock: View {
     let language: String
     let source: String
     let size: CGFloat
-    let canCopy: () -> Bool
+    let copy: () -> String?
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
@@ -96,7 +96,7 @@ private struct CodeBlock: View {
             HStack {
                 Text(language.isEmpty ? "CODE" : language.uppercased()).font(.caption.bold()).tracking(1)
                 Spacer()
-                CopyButton(source: { canCopy() ? source : nil })
+                CopyButton(source: copy)
             }.foregroundStyle(.secondary).padding(.horizontal, 14).padding(.vertical, 9)
             Divider()
             ScrollView(.horizontal) {

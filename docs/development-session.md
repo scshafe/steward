@@ -43,6 +43,10 @@ A provider or tool action is never part of a launch, health check or reconnect.
    one invented tree, fake inference only. Confirms active-leaf divergence,
    explicit restoration, reader replacement, stale writer refusal and a
    post-loss hold. The SDK drill is separate from the client/host pipe.
+5. **[Fictional host-exercise candidate](host-candidate.md).** New invented
+   sessions only. Distinct manager, fake SDK worker and current/rollback reader
+   processes; fixed descriptors and no listener. Offline checks cover 14
+   deterministic cases. No supervisor, immutable staging or OS identity setup.
 
 ```sh
 node --test test/development-manager.test.mjs
@@ -67,7 +71,9 @@ The tests do not establish custody of any real session.
   search, copy, inspector, text selection and accessibility.
 - The four original findings against `6a9313b` were retested at `c2cbf44`,
   with additional findings. See the [regression and retest matrix](../apps/macos/REHEARSAL.md#independent-review-matrix).
-  Independent verification of the corrections remains open.
+  Independent Linux review at `08a9622` closed areas 1–7 within the fixture.
+  Area 8 and the follow-up erasure, ownership and action-generation regressions
+  need independent retest. This does not extend the pinned native evidence.
 - Before real text: one serialized, device-local model owner, bounded off-main
   cache, private encrypted draft and receipt journal, lock and revocation tests.
   Default to no persistent transcript on the Mac. Do not reuse the plaintext

@@ -16,6 +16,7 @@ swift test --filter LinkTests
 swift test --filter ControllerTests
 swift test --filter DevelopmentTests
 swift test --filter BoundaryTests
+swift test --filter GenerationTests
 ```
 
 `swift test` runs these plus the M1 tests. On Linux the additional
@@ -74,8 +75,13 @@ The other examples remain independent, static M1 sessions.
   cannot move that target in the same epoch. After reaching it, show the
   ordered prefix and tail from the same contiguous cursor. Require a current
   grant and the latest erasure sequence through each newly advertised head.
-  An outstanding removal hides the prefix; a regression or missing promised
-  removal stops disclosure. Without a watermark wait for the whole page head.
+  Every outstanding promised position hides the prefix. A later watermark
+  adds to the set; it cannot replace an earlier promise. The exact sequence
+  must be an erasure. Missing marks do not clear the set; without a watermark
+  wait for the whole advertised head. Withheld pages may add promises but
+  never advance the cursor. Persist at most 64 distinct outstanding positions
+  with the cursor in scratch format 3. Overflow durably blocks reads until a
+  verified resynchronization (not implemented); never evict an older promise.
   Never send while lagging. Reconnect, expiry and a new epoch reset the barrier.
 - **Visibility:** connection, attention, permission to display history and the
   current draft are distinct. Grant expiry invalidates pending callbacks. On
@@ -87,11 +93,18 @@ The other examples remain independent, static M1 sessions.
   session, expected head, duplicate IDs and running state at the simulated
   effect boundary. A lost controller is not permission to replace it. Old
   callbacks and a previous checkpoint writer cannot overwrite newer state.
+  The Development lab shares a lock across value copies: check lease and turn,
+  mutate the simulated host and checkpoint, then advance the turn under that
+  lock. Only the current lease can replace itself. Every source action, including
+  code-block Copy, requires the original stream, reader, disclosure generation,
+  insertion and revision identities and current row bytes. Draft callbacks
+  cannot cross a handoff, explicit restoration or replacement.
 
 ## Independent review matrix
 
 Original M2 review: `6a9313b`. Retest and additional findings: `c2cbf44`.
-These are implementation-side regressions to rerun, **not** independent closure.
+Independent Linux review of `08a9622` closed **1–7 within the fictional fixture**,
+not the new issues below. **8 remains open**, including native behavior.
 Use the Swift suites above, Linux `DevelopmentPipeTests` and, from the repository
 root, `node --test test/development-manager.test.mjs`.
 
@@ -105,6 +118,17 @@ root, `node --test test/development-manager.test.mjs`.
 | 6 · Capability type | String `false` granted Send | Node: only an explicit Boolean true in protocol 2 may acquire a composing channel. Version 1 cannot request it. |
 | 7 · Frame budget | 24,000 CJK characters overflowed reader | Node and pipe: preserve a large CJK owner row across rollback and a boundary-size emoji refusal. Page multiple worst-case escaped rows plus a refusal without truncation. |
 | 8 · UI authority | Premature count, delayed Edit, missing status labels | `DevelopmentTests`: count confirmed receipts only, recheck the current row on Edit and Copy, fence the replaced replica and mark provisional vs final. Native delayed menus and rendering require an approved new preview. |
+
+### Follow-up at `08a9622` · independent retest needed
+
+Use `GenerationTests` plus the prior suites. These are implementation-side
+regressions, not independent closure.
+
+| Finding | Required result |
+| --- | --- |
+| High · a later erasure hid an unfulfilled earlier promise | Advertise 3, checkpoint at 2, reopen, advertise 4 and substitute an insertion at 3. Reject even with an actual erase at 4 or a missing mark. Repeat with withdrawal, duplicate/overlapping pages, several pending positions, honest delivery and a 65th distinct promise. Never disclose early or reset the overflow hold on reopen. |
+| High · a superseded reader could reopen and displace its replacement | Copy the conversation before reload and during execution. Try reload, tick, revoke, reconnect, reject, recover, edit, pin and Send from the stale copy or delayed control. The current draft and next checkpoint remain writable; exactly one run, tool and answer appear. |
+| Medium · captured actions revived on an identical row | Invoke old Edit, Copy source and code Copy on the **current** binding after reload or withdrawal/regrant. Identical ID and text are insufficient. Metadata-only actions, delayed editor mutations and stale send callbacks cannot cross generations. Fresh actions still work. |
 
 **Fixture wire bounds:** valid Unicode only; reject blank input (Unicode
 White_Space plus U+FEFF) and over 32,000 UTF-16 units before retiring the draft.

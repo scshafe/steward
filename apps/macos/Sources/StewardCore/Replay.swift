@@ -108,7 +108,7 @@ func replayDigest(_ bytes: Data) -> Data {
 }
 
 enum ReplicaError: Error, Equatable {
-    case wrongStream, invalidHistory, staleCallback, staleDraft, blocked, unavailable, checkpoint
+    case wrongStream, invalidHistory, staleCallback, staleDraft, blocked, unavailable, checkpoint, resyncRequired
 }
 
 // Encode current rows, not Markdown caches, previous tool output or the
@@ -120,25 +120,39 @@ private struct CachedRow: Codable {
     let title: String
     var source: String
     var partial: Bool
-
-    var event: Event { Event(id, time, kind, source, title: title) }
+    var revision: Int
 }
 
 struct Timeline: Codable {
     private var identities: [UUID] = []
     private var fingerprints: [Data] = []
-    private(set) var lastErasure = 0
+    private var lastErasure = 0
+    // A newer high-water mark is an additional promise, never a substitute.
+    static let promiseLimit = 64
+    private var promised: Set<Int> = []
+    var latestErasure: Int { promised.max() ?? lastErasure }
+    var removalsPending: Bool { !promised.isEmpty }
     private var rows: [CachedRow] = []
     private var anchors: [String: Int] = [:]
     var cursor: Int { identities.count }
-    var events: [Event] { rows.map(\.event) }
+    func events(for origin: Event.Origin?) -> [Event] {
+        rows.map { row in
+            var event = Event(row.id, row.time, row.kind, row.source, title: row.title)
+            if let origin {
+                event.access = Event.Access(origin: origin, insertion: identities[row.id - 1],
+                                            revision: identities[row.revision - 1])
+            }
+            return event
+        }
+    }
     var provisional: Set<Int> { Set(rows.filter(\.partial).map(\.id)) }
     func anchor(in window: String) -> Int? { anchors[window] }
 
     var valid: Bool {
         let ids = rows.map(\.id)
         let present = Set(ids)
-        return lastErasure >= 0 && lastErasure <= cursor
+        return lastErasure >= 0 && lastErasure <= cursor && promised.count <= Self.promiseLimit
+            && promised.allSatisfy { $0 > cursor } && rows.allSatisfy { $0.revision >= $0.id && $0.revision <= cursor }
             && fingerprints.count == cursor && fingerprints.allSatisfy { $0.count == 32 }
             && Set(identities).count == cursor && present.count == ids.count
             && ids == ids.sorted() && ids.allSatisfy { $0 > 0 && $0 <= cursor }
@@ -149,6 +163,16 @@ struct Timeline: Codable {
     mutating func pin(_ event: Int, in window: String) throws {
         guard rows.contains(where: { $0.id == event }) else { throw ReplicaError.staleCallback }
         anchors[window] = event
+    }
+
+    mutating func observeErasure(_ position: Int?, through head: Int) throws {
+        guard let position else { return }
+        guard position >= latestErasure, position <= head else { throw ReplicaError.invalidHistory }
+        if position <= cursor {
+            guard position == lastErasure else { throw ReplicaError.invalidHistory }
+        } else {
+            promised.insert(position)
+        }
     }
 
     mutating func apply(_ changes: [Change], through head: Int) throws {
@@ -165,19 +189,26 @@ struct Timeline: Codable {
             guard change.sequence == cursor + 1, seen.insert(change.identity).inserted else {
                 throw ReplicaError.invalidHistory
             }
+            if promised.remove(change.sequence) != nil {
+                guard case .erase = change.body else { throw ReplicaError.invalidHistory }
+            }
             switch change.body {
             case let .insert(kind, time, text, title, partial):
                 guard !partial || kind == .tool || kind == .answer else { throw ReplicaError.invalidHistory }
-                rows.append(CachedRow(id: change.sequence, time: time, kind: kind, title: title, source: text, partial: partial))
+                rows.append(CachedRow(id: change.sequence, time: time, kind: kind, title: title,
+                                      source: text, partial: partial, revision: change.sequence))
             case let .appendAnswer(id, delta):
                 let index = try openIndex(id, kind: .answer)
                 rows[index].source += delta
+                rows[index].revision = change.sequence
             case let .replaceTool(id, snapshot):
                 let index = try openIndex(id, kind: .tool)
                 rows[index].source = snapshot
+                rows[index].revision = change.sequence
             case let .finish(id, final):
                 let index = try openIndex(id)
                 rows[index].source = final
+                rows[index].revision = change.sequence
                 rows[index].partial = false
             case let .erase(id):
                 guard let index = rows.firstIndex(where: { $0.id == id }) else { throw ReplicaError.invalidHistory }
@@ -192,6 +223,11 @@ struct Timeline: Codable {
             identities.append(change.identity)
         }
         guard cursor == head || cursor > before else { throw ReplicaError.invalidHistory }
+    }
+
+    func verifyErasure(_ position: Int?) throws {
+        guard promised.count <= Self.promiseLimit else { throw ReplicaError.resyncRequired }
+        if let position, position != latestErasure { throw ReplicaError.invalidHistory }
     }
 
     private func openIndex(_ id: Int, kind: Event.Kind? = nil) throws -> Int {

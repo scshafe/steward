@@ -113,8 +113,10 @@ network monitoring, timers, OS window restoration or a persistent host.
    Freeze the initial authorized head so continuous publication cannot starve
    the window. Apply every page contiguously into the tail, requiring fresh
    grants and a current revocation watermark covering the advertised head.
-   Withhold history while any known removal is outstanding. A lagging viewer
-   cannot submit. Backpressure slow clients independently of the child. Batch
+   Withhold history until every promised erasure sequence is verified; a later
+   mark does not excuse an earlier one. Persist the bounded set across status
+   reads and restart. Overflow requires verified resynchronization, not eviction.
+   A lagging viewer cannot submit. Backpressure slow clients independently of the child. Batch
    provisional deltas; preserve authoritative final records and gap detection.
 4. Atomically commit the new projection, tombstones and **last contiguous
    applied sequence** before acknowledging. Ignore known duplicate deliveries;

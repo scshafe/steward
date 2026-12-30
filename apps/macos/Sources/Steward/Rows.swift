@@ -63,7 +63,7 @@ struct ChatRow: View {
             if source {
                 Text(verbatim: event.source).font(.system(size: size - 2, design: .monospaced)).textSelection(.enabled)
             } else {
-                MarkdownBody(blocks: event.blocks, size: size, canCopy: { session.source(for: event) != nil })
+                MarkdownBody(blocks: event.blocks, size: size, copyCode: { session.code(for: event, block: $0) })
                 if event.hasMap { WalkCard(route: $session.route).padding(.top, 4) }
             }
         }
@@ -73,6 +73,7 @@ struct ChatRow: View {
 
     private func membership(_ ids: Binding<Set<Int>>) -> Binding<Bool> {
         Binding(get: { ids.wrappedValue.contains(event.id) }, set: { value in
+            guard session.source(for: event) != nil else { return }
             if value { ids.wrappedValue.insert(event.id) } else { ids.wrappedValue.remove(event.id) }
         })
     }
