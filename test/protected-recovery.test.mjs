@@ -38,7 +38,7 @@ test('only the simulated owner channel can read, mutate or recover; runtime gets
   assert.doesNotMatch(JSON.stringify(seen), /private-id|private-task|Journal only|orchard/);
   assert.equal((await owner('resume')).eligibleTurns, 1);
   assert.deepEqual(Object.keys(witness.current()).sort(),
-    ['artifact', 'domain', 'generation', 'phase', 'revision', 'running', 'unanswered']);
+    ['artifact', 'disposition', 'domain', 'generation', 'phase', 'revision', 'running', 'unanswered']);
   assert.doesNotMatch(JSON.stringify(witness.current()), /private|erase|orchard|Journal/);
 });
 
@@ -143,7 +143,7 @@ test('logical encrypted snapshots retain holds and resolutions, not forgotten, c
   assert.equal(controls.calls, 1);
 });
 
-for (const stage of ['reserved', 'committed', 'uploaded']) {
+for (const stage of ['reserved', 'authorized', 'committed', 'uploaded']) {
   test(`interruption at ${stage} cannot silently undo revocation or recover a prior generation`, async t => {
     const { controls, owner, recover, witness } = await fixture(t);
     await owner('send', 'first', 'Fictional source');

@@ -8,6 +8,7 @@ import { Conversation } from '../src/conversation.mjs';
 import { Journal } from '../src/journal.mjs';
 import { claimWriter, privateStore } from '../src/private-store.mjs';
 import { ephemeralCustodian, FictionalWitness, readLocal } from './protected-backup.mjs';
+import { preflight } from './admission.mjs';
 
 const intents = {
   send: 'turn', abandon: 'turn', resolve: 'resolution', delegate: 'task', claim: 'task',
@@ -25,9 +26,10 @@ export async function ownerLab(t) {
   // An opaque peer handle stands in for authenticated IPC. Only the fixture
   // driver can enroll a new domain; a missing witness is never re-created.
   const owner = Object.freeze({});
-  const witness = new FictionalWitness(readLocal(path));
+  const vault = await ephemeralCustodian();
+  const witness = new FictionalWitness(readLocal(path), record => vault.accepts(record, controls.blob));
   const controls = { owner, root, path, ledger: `${dir}.recovery`, witness,
-    vault: await ephemeralCustodian(), blob: null, fault: () => {}, calls: 0 };
+    vault, blob: null, fault: () => {}, calls: 0 };
 
   // The mock runtime receives only a data copy, not the peer handle, store,
   // key, witness, task journal, operation handlers or test controls.
@@ -73,6 +75,7 @@ export async function ownerLab(t) {
   // or restored image. No method accepts a caller-supplied role or grant.
   async function request(peer, action, ...args) {
     if (peer !== owner) throw new Error('Owner channel required');
+    if ((action === 'inspect-backup' || action === 'resume') && args.length) throw new Error('Unexpected arguments');
     if (action === 'inspect-backup') return inspect(witness.current());
     if (typeof action !== 'string' || (action !== 'resume' && !Object.hasOwn(intents, action))) {
       throw new Error('Unknown action');
@@ -84,29 +87,36 @@ export async function ownerLab(t) {
       const reader = new Conversation(path, { readOnly: true });
       try { return reader.privacy(); } finally { reader.close(); }
     }
-    if (intents[action] === 'turn' && (previous.unanswered || previous.running)) {
-      throw new Error('Unresolved execution; no new request');
-    }
+    const noChange = preflight(path, previous, action, args);
+    if (noChange) return noChange;
+    controls.fault('validated');
     const lock = claimWriter(path);
     if (!lock) throw new Error('Writer active');
     let chat;
     try {
       chat = open();
-      const ticket = witness.reserve(previous, intents[action]);
+      if (witness.ready(readLocal(path)) !== previous) throw new Error('Stale validation');
+      const reservation = witness.reserve(previous, intents[action]);
       controls.fault('reserved');
+      if (readLocal(path) !== previous.revision) throw new Error('Admission changed');
+      const ticket = witness.authorize(reservation);
+      const denied = ticket.step === 'denied';
+      controls.fault(denied ? 'denied' : 'authorized');
       if (witness.current() !== ticket || readLocal(path) !== previous.revision) throw new Error('Admission changed');
-      await apply(chat, action, args, ticket);
+      if (!denied) await apply(chat, action, args, ticket);
       const { rows, revision, unanswered, running } = readLocal(path, true);
       controls.fault('committed');
-      const record = { ...ticket, revision, unanswered, running };
+      const record = { ...ticket, revision, unanswered, running, disposition: denied ? 'rejected' : 'recorded' };
       const sealed = await controls.vault.seal(record, rows);
       record.artifact = sealed.artifact;
       controls.blob = sealed.blob;
       controls.fault('uploaded');
-      await controls.vault.inspect(record, controls.blob);
+      const evidence = await controls.vault.attest(record, controls.blob);
+      controls.fault('verified');
       if (readLocal(path) !== revision) throw new Error('Concurrent local change');
-      witness.publish(ticket, record);
+      witness.publish(ticket, evidence);
       controls.fault('published');
+      if (denied) throw new Error('Operation rejected before execution');
     } finally {
       try { chat?.close(); } finally { lock.close(); }
     }

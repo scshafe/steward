@@ -63,9 +63,9 @@ OpenCode and the implementation team independently reproduced both limits:
 A third issue was diagnostic: `--check` could approve a stale archive against
 that reverted ledger even when a newer primary survived. The writer refused
 that mismatch. The revised check compares the surviving primary too, and
-labels a missing-primary match as local evidence only. This is an
-implementation-side fix pending independent verification. No local agreement
-proves freshness after rollback of every local source.
+labels a missing-primary match as local evidence only. OpenCode independently
+verified the diagnostic fix at `fcf13b7`. No local agreement proves freshness
+after rollback of every local source.
 
 ### Owner isolation and protected recovery — proposal only
 
@@ -73,15 +73,35 @@ proves freshness after rollback of every local source.
   reproduce both rollback cases, fence the simulated owner path using an
   independent in-memory witness, and inspect an authenticated, grant-free
   logical backup in quarantine. No integration with the desktop terminal.
-- [ ] Independent review of the protocol, authority boundaries, missing keys,
-  lost acknowledgements, stale recovery, concurrent publication and holds.
-- [ ] Independent retest of desktop privacy controls: credential-free
-  `--privacy`, existing-store-only `--resume-live` without automatic previews,
-  and `/unshare` across compaction, memory citations, late responses and restore.
-  These controls do not protect against simultaneous rollback of local evidence.
+- [x] **OpenCode independent review at `fcf13b7`:** 77/77 offline tests,
+  12/12 protected-recovery tests, `dev check .` and 13 additional scenarios.
+  The witnessed fixture rejected both rollback cases. Privacy reports,
+  preview-free resume, revocation, content-free companion notifications and
+  late-result fencing were verified. Fifteen post-restore synthetic SDK
+  requests excluded prior material across compaction and retrieval.
+- [x] Suitable for continued architecture planning, **not** operational
+  clearance. Those checks do not protect the ordinary terminal against
+  simultaneous rollback or authorize deployment, sensitive data or migration.
 - [ ] Verify actual isolated owner, runtime and connector identities, off-host
   persistence, key custody, freshness after a whole-host restore, retention
   and recovery objectives. No real infrastructure is configured by the drill.
+
+### Additional findings at `fcf13b7`
+
+Both were independently reported by OpenCode and reproduced by the
+implementation team. The checks below are separate from the verified baseline.
+
+- **High — invalid commands stranded reservations.** Missing memory, invalid
+  citation, conflicting client ID, resolving a completed turn and repeating an
+  exclusion after a lost acknowledgement all blocked the witness. The revised
+  fixture validates before reservation. Only an explicit pre-permit rejection
+  can settle without mutation, with a new verified generation and no rollback.
+  `test/admission.test.mjs` covers these cases, concurrency and interruptions.
+  Independent retest pending.
+- **High before delegation — incomplete effect accounting.** A simulated
+  runtime exception produced an uncertain receipt but no outstanding witness
+  count. A conversational stop is not proof of external settlement. This
+  finding blocks any reliance on the fixture for delegated execution.
 
 ## Gate A — independent, parallel desktop chat
 
