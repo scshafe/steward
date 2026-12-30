@@ -16,7 +16,7 @@ public enum Route: String, CaseIterable {
 }
 
 public struct Event: Identifiable, Equatable {
-    public enum Kind: String { case owner = "You", answer = "Steward", tool = "Tool", proposal = "Suggestion" }
+    public enum Kind: String, Codable { case owner = "You", answer = "Steward", tool = "Tool", proposal = "Suggestion" }
     public let id: Int
     public let time: String
     public let kind: Kind
