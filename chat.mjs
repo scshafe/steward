@@ -9,7 +9,7 @@ const readHelp = `/recent   /turn message-number   /history [after-message]   /c
 /memory [phrase]   /tasks   /task ID   /help   /quit`;
 const help = `Type a line to save it, or /send ID text to use a stable retry ID.
 ${readHelp}
-/compose then /end on its own line to send multiple lines as one message, or /cancel
+/compose before pasting; use the displayed draft number to preview, then submit or cancel
 /remember fact|inference message-number text    /resolve unanswered-message-number
 /correct ID fact|inference message-number text  /forget ID   /erase message-number
 /delegate ID project brief   /decide ID review-seq accept|decline`;
@@ -98,6 +98,31 @@ function displayContext(chat) {
   }
 }
 
+// No fixed line in a paste can switch the terminal back to command mode.
+// The review number is fresh *after* the preview; any edit invalidates it.
+function draftPrompt(input, lines = [], review = false) {
+  const id = randomUUID().slice(0, 8);
+  if (review) {
+    const text = lines.join('\n');
+    show(`Preview: ${lines.length} lines, ${text.length} UTF-16 units. Nothing sent.`);
+    for (const line of lines) show(`  | ${line}`);
+    show(`Type /submit ${id} to send one message or /cancel ${id} to discard. More text cancels review.`);
+  } else {
+    show(`Draft: all lines are text. Type /preview ${id} to review or /cancel ${id} to discard.`);
+  }
+  input.setPrompt(review ? 'review> ' : '... ');
+  return { id, lines, review };
+}
+
+async function submit(chat, id, text, respond) {
+  const { message: owner, reply } = await chat.send(id, text, respond);
+  message(owner);
+  if (reply) message(reply);
+  if (reply?.role === 'stop' && Object.hasOwn(advice, reply.text)) show(advice[reply.text]);
+  if (!reply) show(`Unanswered. Inspect /turn ${owner.seq} before any new request.`);
+  return !reply || reply.role === 'stop' ? 'stopped' : 'answered';
+}
+
 async function handle(chat, line, respond) {
   const [command, args] = split(line);
   const [id, rest] = split(args);
@@ -131,17 +156,10 @@ async function handle(chat, line, respond) {
       return show(`Erased #${args}, its reply and linked memories.`);
     case '/delegate': return event(chat.delegate(id, key, body));
     case '/decide': return event(chat.decide(id, number(key), body));
-    default: {
-      if (line.startsWith('/') && command !== '/send') throw new Error('Unknown command. Try /help.');
-      const { message: owner, reply } = command === '/send'
-        ? await chat.send(id, rest, respond)
-        : await chat.send(randomUUID(), line, respond);
-      message(owner);
-      if (reply) message(reply);
-      if (reply?.role === 'stop' && Object.hasOwn(advice, reply.text)) show(advice[reply.text]);
-      if (!reply) show(`Unanswered. Inspect /turn ${owner.seq} before any new request.`);
-      return !reply || reply.role === 'stop' ? 'stopped' : 'answered';
-    }
+    case '/send': return submit(chat, id, rest, respond);
+    default:
+      if (line.startsWith('/')) throw new Error('Unknown command. Try /help.');
+      return submit(chat, randomUUID(), line, respond);
   }
 }
 
@@ -253,25 +271,38 @@ async function runTerminal(chat) {
   prompt();
   for await (const line of input) {
     if (controller.signal.aborted) break;
-    let command = line.trim();
+    const command = line.trim();
+    let composed;
     if (draft) {
-      if (command === '/end' || command === '/cancel') {
-        // A pasted line beginning with a slash is still data, not a command.
-        command = command === '/end' ? `/send ${randomUUID()} ${draft.join('\n')}` : '';
+      if (draft.review && line === `/submit ${draft.id}`) {
+        composed = draft.lines.join('\n');
         draft = undefined;
         input.setPrompt('you> ');
       } else {
-        draft.push(line);
-        command = '';
+        if (line === `/cancel ${draft.id}`) {
+          draft = undefined;
+          input.setPrompt('you> ');
+          show('Draft discarded. Nothing sent.');
+        } else if (!draft.review && line === `/preview ${draft.id}`) {
+          draft = draftPrompt(input, draft.lines, true);
+        } else {
+          draft.lines.push(line);
+          if (draft.review) draft = draftPrompt(input, draft.lines);
+        }
+        prompt();
+        continue;
       }
     } else if (!view && command === '/compose') {
-      draft = [];
-      input.setPrompt('... ');
-      command = '';
+      draft = draftPrompt(input);
+      prompt();
+      continue;
     } else if (command === '/quit') break;
     requested = false;
     try {
-      if (command && await handle(chat, command, view ? null : respond) === 'stopped' && pi) {
+      // Submit the reviewed text directly, never through the command parser.
+      const result = composed !== undefined ? await submit(chat, randomUUID(), composed, respond)
+        : command && await handle(chat, command, view ? null : respond);
+      if (result === 'stopped' && pi) {
         show('Stopped. No retry or fallback. Review the turn before starting a new session.');
         process.exitCode = 1;
         break;
@@ -285,4 +316,5 @@ async function runTerminal(chat) {
     }
     prompt();
   }
+  if (draft) show('Draft discarded. Nothing sent.');
 }
