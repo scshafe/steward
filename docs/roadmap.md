@@ -6,7 +6,15 @@ The existing terminal, recovery exercises and protocol findings remain evidence
 and prerequisites, not a reason to defer the visual design. No phase grants
 access, spending, provisioning or a transfer of responsibility.
 
-## M1 · Native Mac foundation — current
+## Priority across M1–M3 · one self-hosted development conversation
+
+Follow the [implementation, approval and rollback plan](development-session.md).
+The next release target is continuing one development session in the native
+client while retaining host-side execution across disconnects and updates.
+Verify with fictional rehearsals first. This takes precedence over further
+polish, wider agent integration and personal-assistant migration.
+
+## M1 · Native Mac foundation
 
 [Try the fictional prototype](../apps/macos/README.md) and [review the visual
 direction](../apps/macos/DESIGN.md). One ordered conversation, three modes:
@@ -17,8 +25,8 @@ review of layout, interaction, accessibility and reading position on a Mac.
 
 ## M2 · Persistence and reconnect, simulated first
 
-The [portable Swift rehearsal](../apps/macos/REHEARSAL.md) is in progress
-alongside M1 native verification. Exercise the [session contract](mac-sessions.md)
+The [portable Swift rehearsal](../apps/macos/REHEARSAL.md) now drives the
+fictional Development lab. Native verification is still required. Exercise the [session contract](mac-sessions.md)
 with an offline fake manager, simulated streaming and tool events, persistent unsent drafts,
 privacy-aware local caching, ordered catch-up and independent execution receipts.
 Exit: loss of Wi-Fi, private network, sleep, client or server restart and a

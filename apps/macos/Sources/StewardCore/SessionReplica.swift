@@ -27,6 +27,22 @@ final class SessionReplica {
         var draft = Draft(version: 0, text: "")
         var receipts: [Receipt] = []
         var pending: Receipt? { receipts.last.flatMap { $0.status == .settled ? nil : $0 } }
+
+        var valid: Bool {
+            guard format == 1, epoch >= 0, advertisedHead >= timeline.cursor, timeline.valid,
+                  epoch > 0 || (advertisedHead == 0 && receipts.isEmpty),
+                  receipts.dropLast().allSatisfy({ $0.status == .settled }) else { return false }
+            var seen = Set<UUID>()
+            var lastVersion: UInt64 = 0
+            for receipt in receipts {
+                let a = receipt.admission
+                guard a.stream == stream, seen.insert(a.id).inserted,
+                      a.head >= 0, a.head <= timeline.cursor, a.epoch > 0, a.epoch <= epoch,
+                      a.draftVersion > lastVersion, a.draftVersion < draft.version else { return false }
+                lastVersion = a.draftVersion
+            }
+            return true
+        }
     }
 
     private var image: Image
@@ -36,14 +52,13 @@ final class SessionReplica {
     private var interruptions: Set<Interruption> = []
     private var inFlight: ReadRequest?
     private var writerReady = false
+    private var maySubmit = false
     private var fault: ReplicaError?
 
     init(stream: SessionStream, restoring data: Data? = nil, save: @escaping (Data) throws -> Void) throws {
         self.save = save
         if let data {
-            guard let decoded = try? JSONDecoder().decode(Image.self, from: data), decoded.format == 1,
-                  decoded.epoch >= 0, decoded.advertisedHead >= decoded.timeline.cursor,
-                  decoded.receipts.allSatisfy({ $0.admission.stream == decoded.stream }) else {
+            guard let decoded = try? JSONDecoder().decode(Image.self, from: data), decoded.valid else {
                 throw ReplicaError.checkpoint
             }
             guard decoded.stream == stream else { throw ReplicaError.wrongStream }
@@ -60,7 +75,7 @@ final class SessionReplica {
         fault == nil && grant != .withheld && (connection == .connected || grant == .allowOffline)
     }
     private var canSubmit: Bool {
-        visible && connection == .connected && inFlight == nil && writerReady && image.pending == nil
+        visible && connection == .connected && inFlight == nil && writerReady && maySubmit && image.pending == nil
             && !draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
@@ -177,6 +192,7 @@ final class SessionReplica {
         connection = .connected
         grant = page.grant
         writerReady = page.writerReady
+        maySubmit = page.maySubmit && !page.busy
         return nil
     }
 

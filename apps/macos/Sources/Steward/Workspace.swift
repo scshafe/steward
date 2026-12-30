@@ -39,6 +39,15 @@ struct Workspace: View {
                     ToolbarItem(placement: .primaryAction) { AppearanceMenu(style: $style) }
                 }
         }
+        // The invented run is independent of the selected sidebar row. It
+        // does not survive quitting the app or contact any remote manager.
+        .task(id: desk.needsTick) {
+            while desk.needsTick {
+                do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                guard !Task.isCancelled else { return }
+                desk.advanceLab()
+            }
+        }
         .onChange(of: searchRequest) {
             columns = .all
             searching = true
@@ -91,6 +100,7 @@ struct Workspace: View {
                 }
             }.listStyle(.sidebar)
             Divider()
+            if desk.labUnavailable { Text("Development lab unavailable").padding(.horizontal) }
             Label("Fictional sessions", systemImage: "lock").font(.callout)
                 .foregroundStyle(.secondary).padding(.horizontal, 16).padding(.bottom, 16)
         }

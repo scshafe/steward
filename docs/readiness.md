@@ -17,8 +17,13 @@ recovery and identity requirements in force for protected integration.
   reader. Package and preview script review is not native execution evidence.
 - [ ] Verify an owner-visible Mac build, launch independent of the initiating
   connection, keyboard behavior, layout, reading positions and accessibility.
-- [ ] Independently repeat the [M2 client rehearsal](../apps/macos/REHEARSAL.md).
-  Its simulated grants, status and writer controls do not authenticate a host.
+- [ ] Obtain the exact four independent M2 reports and reproduction steps,
+  link each regression to its reviewed revision and arrange a separate retest.
+  See the [limited development-session plan](development-session.md). New
+  implementation-side tests do not constitute resolution of unprovided findings.
+- [ ] Independently repeat the [M2 client rehearsal](../apps/macos/REHEARSAL.md)
+  and Linux Swift-to-Node replay. Simulated grants, status and writer controls
+  do not authenticate a host.
 - [ ] Before protected integration, retain the outstanding recovery checks below,
   independently establish durable, unambiguous rejection receipts and verify
   that each mutation is bound to the exact authorized reservation. A missing

@@ -20,7 +20,19 @@ struct Reader: View {
     var body: some View {
         HSplitView {
             VStack(spacing: 0) {
-                transcript
+                if let exercise = session.exercise {
+                    LabBar(session: $session, exercise: exercise)
+                    Divider()
+                }
+                if session.exercise?.hidden == true {
+                    VStack(spacing: 8) {
+                        Image(systemName: "eye.slash").font(.title)
+                        Text("History hidden").font(.headline)
+                        Text("Your draft is still editable.").foregroundStyle(.secondary)
+                    }.frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    transcript
+                }
                 Composer(session: $session, style: style, focus: $composing)
             }
             .frame(minWidth: 406, maxWidth: .infinity, maxHeight: .infinity)
@@ -75,6 +87,39 @@ struct Reader: View {
     }
 }
 
+private struct LabBar: View {
+    @Binding var session: Conversation
+    let exercise: DevelopmentExercise
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Label(exercise.status, systemImage: exercise.offline ? "wifi.slash" : "testtube.2")
+                    .foregroundStyle(Color.tide)
+                Spacer()
+                Menu("Simulate") {
+                    Button(exercise.offline ? "Reconnect now" : "Lose connection for 8 seconds") {
+                        session.simulate(exercise.offline ? .reconnect : .interrupt)
+                    }
+                    Button(exercise.dropNextAck ? "Keep next acknowledgement" : "Drop next acknowledgement") {
+                        session.simulate(.dropNextAck)
+                    }
+                    Button("Reload reader from memory") { session.simulate(.reloadReader) }
+                    Button(exercise.historyWithheld ? "Restore sample history access" : "Withhold history") {
+                        session.simulate(.toggleHistory)
+                    }
+                }.fixedSize().disabled(exercise.stopped)
+            }
+            HStack {
+                Text(exercise.receipt)
+                Spacer()
+                Text("Event \(exercise.cursor) · \(exercise.calls) runs").monospacedDigit()
+            }.font(.caption).foregroundStyle(.secondary)
+            if exercise.dropNextAck { Text("Next acknowledgement will be lost").font(.caption.bold()) }
+        }.padding(.horizontal, 16).padding(.vertical, 10)
+    }
+}
+
 private struct Composer: View {
     @Binding var session: Conversation
     let style: ReadingStyle
@@ -105,7 +150,9 @@ private struct Composer: View {
                     }
             }
             HStack(spacing: 12) {
-                Button { info.toggle() } label: { Label("Offline demo", systemImage: "wifi.slash") }
+                Button { info.toggle() } label: {
+                    Label(session.exercise == nil ? "Offline demo" : "Memory only", systemImage: "info.circle")
+                }
                     .buttonStyle(.plain).foregroundStyle(.secondary)
                     .popover(isPresented: $info) {
                         VStack(alignment: .leading, spacing: 8) {

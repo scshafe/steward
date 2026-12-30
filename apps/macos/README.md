@@ -1,10 +1,10 @@
-# Steward for Mac · M1
+# Steward for Mac · development rehearsal
 
 **Native SwiftUI + AppKit prototype. Fictional, in memory, no connection.**
 Read the [design proposal](DESIGN.md) and [session ownership plan](../../docs/mac-sessions.md).
 This is not a client for the terminal pilot, an SSH window or a live Pi session.
-The separate [M2 continuity exercise](REHEARSAL.md) runs under `swift test`,
-not inside the visible preview.
+The **Development lab** exercises the [M2 continuity model](REHEARSAL.md)
+in the existing window. [Self-hosting plan and gates](../../docs/development-session.md).
 
 [![Illustrated studies of Chat, Split and Terminal; not screenshots](study.svg)](study.svg)
 
@@ -36,6 +36,10 @@ swift test
 `.build/Steward.app`, applies and checks an **ad-hoc local signature** (no
 signing identity) and opens it through LaunchServices. It never copies to
 Applications or registers a login item. `./preview --build-only` omits launch.
+To stage an update, use `./preview --stage FULL_REVISION` with the independently
+verified, 40-character lowercase Git ID in a fresh disposable checkout. This
+creates `.build/previews/FULL_REVISION/Steward.app` without launching. All
+modes refuse to overwrite an existing bundle; a label is not source verification.
 Alternatively open `Package.swift` in Xcode, select **Steward → My Mac** and
 Run to debug. Prefer the bundle for testing independence from a terminal or
 debugger. Quit the previous preview before rebuilding. No notarized download
@@ -55,7 +59,22 @@ start with `./preview --build-only` and have the owner open the resulting
 does not verify a visible, responsive window. No transfer or launch is implied
 by this checklist.
 
-## Two-minute review
+## First test: one development conversation
+
+1. In the **Development lab** sidebar session choose **Simulate → Drop next
+   acknowledgement**. Enter `Check the fictional kite test` and press ⌘Return.
+2. During the eight-second outage type a second, different draft. The visible
+   receipt should be uncertain. Switch modes, then select **Simulate → Reload
+   reader from memory**. Do not submit the second draft.
+3. On automatic catch-up expect one owner message, one new tool result, one
+   final answer, a completed sample receipt, one run and the second draft
+   still editable. Try **Withhold history** and verify no prior rows appear in
+   search or the execution pane. Restore access, then explicitly send B to see
+   streaming. Try leaving the session and returning while work is running.
+4. This is not real connectivity. The demo clock lives in the window, not on a
+   remote host. Do not test actual client replacement with valuable drafts.
+
+## Other sample sessions
 
 1. In **Harbor walk**, switch between Scenic and Direct. Expand the tool rows.
    Type an invented draft, preview it, then switch modes and sessions. Does it
@@ -82,15 +101,15 @@ by this checklist.
 | Return / ⌘Return | New line / Send demo |
 
 **Quitting or closing the sole window loses this demo's messages and drafts.**
-No persistence, streaming, subscription, reconnect, cache, remote execution or
-multiple writers are enabled in the M1 window. Reconnection work starts in the
-portable model without changing how the visual prototype handles your input.
+Only simulated streaming, outage and reader replacement are enabled. The separate
+Linux test exercises a Node manager and an on-disk fixture; the Mac app does not.
 
 ## Verification boundary
 
 `StewardCore` contains only portable Swift and Foundation. `swift test` on the
 existing Ubuntu runner builds that target and exercises the projection, drafts,
-search and Markdown. `swiftc -frontend -parse Sources/Steward/*.swift` checks
+search and Markdown. Its Linux-only cross-runtime test also needs Node 24 and
+the repository fixtures. Neither is required by the Mac app. `swiftc -frontend -parse Sources/Steward/*.swift` checks
 syntax **only** there. The executable target is included by SwiftPM on macOS.
 A Mac is required to type-check SwiftUI/AppKit, verify bundling and keyboard
 behavior, inspect rendering and measure performance. No hosted Mac or private

@@ -17,7 +17,8 @@ struct ChatRow: View {
                     .background(.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))
             } label: {
                 HStack(spacing: 7) {
-                    Image(systemName: "checkmark.circle").foregroundStyle(Color.tide)
+                    Image(systemName: session.exercise?.provisional.contains(event.id) == true
+                          ? "clock" : "checkmark.circle").foregroundStyle(Color.tide)
                     Text(event.title)
                     Spacer()
                     Text(event.time).font(.caption.monospacedDigit())
@@ -46,6 +47,7 @@ struct ChatRow: View {
                 Text(session.label(for: event))
                     .font(.headline).foregroundStyle(owner ? Color.primary : Color.tide)
                 Text(event.time).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                if session.exercise?.provisional.contains(event.id) == true { Text("Streaming…").font(.caption) }
                 Spacer()
                 Button { membership($session.raw).wrappedValue = !source } label: {
                     Image(systemName: source ? "text.alignleft" : "chevron.left.forwardslash.chevron.right")

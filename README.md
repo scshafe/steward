@@ -3,6 +3,11 @@
 A self-hosted personal chief of staff. Talk in one continuous conversation,
 delegate to project teams and come back to decisions and evidence.
 
+**Next goal: develop Steward from Steward.** [Implementation and transition plan](docs/development-session.md).
+The first target is one development session, not a personal-assistant migration.
+Try the **Development lab** with invented instructions only. It simulates a
+lost reply, continued activity and client replacement; it does not attach to Pi.
+
 **Mac first.** [View the three window studies](apps/macos/study.svg) ·
 [Build the native prototype](apps/macos/README.md) · [Review the design](apps/macos/DESIGN.md).
 Chat, Terminal and Split share the same fictional session. The prototype is

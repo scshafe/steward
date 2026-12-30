@@ -36,22 +36,43 @@ public struct Event: Identifiable, Equatable {
     }
 }
 
-// One ordered event list; no separate terminal history, submission queue or runtime.
-// Anchor and disclosure state live outside the view hierarchy that changes modes.
+// One ordered event list per session. The optional Development lab takes its
+// rows, draft and reading anchor from the replica, never from the sample list.
 public struct Conversation: Identifiable {
     public let id: String
     public let origin: Origin
     public let symbol: String
     public let title: String
-    public private(set) var events: [Event]
+    private var samples: [Event]
+    public private(set) var exercise: DevelopmentExercise?
+    public var events: [Event] { exercise?.view.events ?? samples }
     public var mode = Mode.chat
-    public var anchor: Event.ID?
+    private var localAnchor: Event.ID?
+    public var anchor: Event.ID? {
+        get {
+            if let exercise { return exercise.view.anchor }
+            return localAnchor
+        }
+        set {
+            if exercise == nil { localAnchor = newValue }
+            else if let id = newValue { exercise?.pin(id) }
+        }
+    }
     public var expanded: Set<Event.ID> = []
     public var raw: Set<Event.ID> = []
     public var route = Route.scenic
-    public var draft = ""
+    private var localDraft = ""
+    public var draft: String {
+        get { exercise?.view.draft.text ?? localDraft }
+        set {
+            if exercise == nil { localDraft = newValue } else { exercise?.edit(newValue) }
+        }
+    }
     public var preview = false
-    public var canPost: Bool { !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    public var canPost: Bool {
+        if let exercise { return exercise.view.canSubmit && !exercise.stopped }
+        return !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
     public var activity: [Event] { events.filter { $0.kind == .tool } }
 
     init(_ id: String, _ origin: Origin, _ symbol: String, _ title: String, _ events: [Event]) {
@@ -59,7 +80,17 @@ public struct Conversation: Identifiable {
         self.origin = origin
         self.symbol = symbol
         self.title = title
-        self.events = events
+        samples = events
+    }
+
+    init(exercise: DevelopmentExercise) {
+        self.init("development", .project, "hammer", "Development lab", [])
+        self.exercise = exercise
+    }
+
+    public mutating func simulate(_ action: DevelopmentExercise.Action) {
+        exercise?.apply(action)
+        if exercise?.hidden == true { raw.removeAll(); expanded.removeAll() }
     }
 
     public func label(for event: Event) -> String {
@@ -92,14 +123,19 @@ public struct Conversation: Identifiable {
         return true
     }
 
-    // Literal, synchronous and entirely fictional. A real submission needs
-    // durable status and uncertainty handling, not a transport plugged in here.
+    // The lab hands off a versioned draft. Other samples remain synchronous.
+    // Neither route can invoke a model or execute the input.
     public mutating func postDemo(at time: String) {
         guard canPost else { return }
-        let next = (events.last?.id ?? 0) + 1
-        events.append(Event(next, time, .owner, draft))
-        events.append(Event(next + 1, time, .tool, "In memory only · no network or command execution.", title: "Rendered local demo"))
-        events.append(Event(next + 2, time, .answer, "Your note is in this **demo** until you quit. Nothing was sent."))
+        if exercise != nil {
+            exercise?.submit()
+            preview = false
+            return
+        }
+        let next = (samples.last?.id ?? 0) + 1
+        samples.append(Event(next, time, .owner, draft))
+        samples.append(Event(next + 1, time, .tool, "In memory only · no network or command execution.", title: "Rendered local demo"))
+        samples.append(Event(next + 2, time, .answer, "Your note is in this **demo** until you quit. Nothing was sent."))
         draft = ""
         preview = false
         anchor = next
@@ -109,7 +145,16 @@ public struct Conversation: Identifiable {
 public struct Desk {
     public private(set) var selected = 0
     public var sessions: [Conversation] = Conversation.examples
-    public init() {}
+    public private(set) var labUnavailable = false
+    public init() {
+        do { sessions.append(Conversation(exercise: try DevelopmentExercise())) }
+        catch { labUnavailable = true }
+    }
+
+    public var needsTick: Bool { sessions.last?.exercise?.needsTick == true }
+    public mutating func advanceLab() {
+        if needsTick { sessions[sessions.count - 1].simulate(.tick) }
+    }
 
     public mutating func select(_ index: Int) {
         if sessions.indices.contains(index) { selected = index }
