@@ -15,11 +15,14 @@ trusted local prototype, **not** authentication or a shared filesystem protocol.
 Don't give the database to a project, runtime or remote device.
 
 - `send(clientId, text, respond)` commits the owner's message before calling
-  `respond` outside the transaction. Only the bounded snapshot is passed in.
+  `respond` outside the transaction. It receives the bounded snapshot and
+  complete current text. A live input over 32,000 UTF-16 units stays in local
+  history with a permission stop instead of sending a truncated question.
   A reply references its input sequence, even if another client spoke first.
   A stable opaque ID with identical text returns the original exchange; any
   other reuse fails. A crash can leave an unanswered message. Reopening shows
-  it, never replays it. The adapter can return a typed stop (`permission`,
+  it, never replays it. `/resolve N` explicitly closes an unanswered input
+  with an uncertain stop and fences late results. The adapter can return a typed stop (`permission`,
   `quota`, `authentication`, `uncertain`). Unexpected failures record only
   `uncertain`, never raw diagnostics. There is no provider fallback.
 - `sync(cursor)` projects up to 100 changes in committed order, including
@@ -41,7 +44,11 @@ Don't give the database to a project, runtime or remote device.
 about half the budget for new messages. Each summary cites a disjoint inclusive
 source range. The last three (up to 1,024 units each), recent messages, up to
 12 memory previews and 12 task statuses (decisions first) form the working
-snapshot. A single oversized message is clipped only in that snapshot. These
+snapshot. At turn time, up to eight literal query terms retrieve four ranked
+excerpts outside the tail (up to 480 units each). Up to six of the 12 memory
+slots favor related entries over recency. Recall reads the current FTS indexes;
+it does not create another persistent copy. A single oversized message is
+clipped only in the preview. These
 are deterministic excerpts, not a semantic summary or a model token budget.
 The transcript and journal remain authoritative across runtime changes.
 
@@ -99,7 +106,34 @@ offline startup, and tools, local resources and session persistence disabled.
 It sends only `get_state`, checks the correlated response for an idle, empty
 session and removes the temporary directory. This requires a trusted executable;
 it is not an OS sandbox. It does **not** test a provider or send conversation
-data. The terminal uses a deterministic responder in its place.
+data. The terminal defaults to a deterministic responder.
+
+### Live conversational adapter
+
+`src/pi.mjs` starts one disposable Node process per turn. Only the trusted
+Pi SDK entry point and the assigned profile are configured. The child has a
+temporary working directory and home, a minimal environment without API keys,
+no terminal and no database handle. IPC carries the request and final response.
+The Pi SDK handles the existing sign-in; Steward does not resolve credentials.
+Use a trusted installation and profile. Like the probe, this is not a sandbox.
+
+`src/pi-model.mjs` uses `ModelRuntime.complete`, not an agent loop. It selects
+the built-in physical `openai-codex/gpt-6.3-astra` model, requires subscription
+access and Max support, then checks the resolved ChatGPT endpoint, effort,
+model, tools, persistence and service tier before sending. No custom catalogs,
+agent tools, Pi session, automatic retry, WebSocket fallback or second provider.
+Only completed text is committed. Hidden reasoning, diagnostics and partials
+are discarded. Historical material is labeled reference data, never parsed as
+commands. Neither a model reply nor an interrupted turn can enqueue work.
+
+The child has a five-minute deadline. Cancellation, a lost process or an
+ambiguous result stops the live terminal without consuming queued lines. A
+restart loads only Steward data. `pi-check.mjs` is prompt-free by default;
+its opt-in check uses a disposable database and two model requests separated
+by offline compactions, closure and reopening, then checks two fictional IDs.
+Normal tests exercise that path with a synthetic SDK, not a provider account.
+The subscription check does **not** prove a remaining allowance or disabled
+paid credits. The owner must verify those account controls before opting in.
 
 ## Target architecture
 
@@ -116,7 +150,7 @@ phone / desktop ── authenticated conversation service ── private history
 ```
 
 Steward owns task identity, conversation history and permissions. Pi is the
-first planned runtime. An adapter receives a scoped assignment, allowed tools,
+first chat runtime. A project adapter will receive a scoped assignment, allowed tools,
 role, model, effort and budget. It emits progress, evidence and a terminal
 outcome or a typed stop (quota, authentication, permission or uncertain
 execution). Model output may suggest a task but cannot create authority.
@@ -141,9 +175,9 @@ are separate opt-in decisions, never side effects of starting a chat.
 
 1. **Offline delegation (implemented).** Exercise restart, duplicate request,
    quota hold, review and owner decision with fictional workers.
-2. **Pi adapter (handshake only).** Next, use an explicitly authorized
-   subscription on a fictional fixture. Verify the assigned model, denied
-   tools, quota stops and interrupted actions without retry or fallback.
+2. **Pi adapter (opt-in chat only).** Verify the subscription on a fictional
+   fixture after checking account spending controls. Keep workers separate;
+   exercise denied tools, quota stops and interruptions without fallback.
 3. **Continuous chat (local slice implemented).** Tests force compaction
    mid-task and restart; two local clients see the same history and one pending
    decision. Add authenticated device sync and verify live chat continuity

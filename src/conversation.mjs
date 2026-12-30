@@ -62,6 +62,22 @@ export class Conversation {
     `).all().map(row => row.seq);
   }
 
+  // An explicit owner acknowledgement closes an orphaned turn. A late runtime
+  // must not overwrite the stop or silently reissue the request.
+  resolve(seq) {
+    return transaction(this.#db, () => {
+      const reply = this.#db.prepare(`
+        INSERT INTO messages(replyTo, role, text)
+        SELECT seq, 'stop', 'uncertain' FROM messages WHERE seq = ? AND role = 'owner'
+          AND text IS NOT NULL AND NOT EXISTS (SELECT 1 FROM messages WHERE replyTo = ?)
+        RETURNING *
+      `).get(seq, seq);
+      if (!reply) throw new Error('No unanswered turn with this number');
+      this.#context.compact();
+      return reply;
+    });
+  }
+
   // One cursor across chat, memory edits and task events. Upsert by entity ID,
   // not cursor; an erasure updates the original item rather than appending text.
   sync(after = 0) {
@@ -108,14 +124,14 @@ export class Conversation {
         INSERT INTO messages(clientId, role, text) VALUES (?, 'owner', ?) RETURNING *
       `).get(clientId, text);
       this.#context.compact();
-      return { message, context: this.#context.snapshot(), version: this.#lastEdit() };
+      return { message, context: this.#context.snapshot(text), version: this.#lastEdit() };
     });
     if (!turn.context) return turn;
 
     let role = 'stop';
     let body = 'uncertain';
     try {
-      const result = await respond(turn.context);
+      const result = await respond(turn.context, text);
       if (typeof result === 'string') {
         body = required(result);
         role = 'assistant';
@@ -126,7 +142,8 @@ export class Conversation {
       // Do not retain diagnostics (which can contain credentials), retry or switch providers.
     }
     return transaction(this.#db, () => {
-      if (this.#lastEdit() !== turn.version) {
+      if (this.#lastEdit() !== turn.version ||
+          this.#db.prepare('SELECT 1 FROM messages WHERE replyTo = ?').get(turn.message.seq)) {
         // The response could contain content since erased or corrected on another device.
         throw new Error('Context changed; discarded stale response');
       }

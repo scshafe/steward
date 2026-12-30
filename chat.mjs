@@ -3,10 +3,12 @@ import { lstatSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { Conversation } from './src/conversation.mjs';
+import { liveFlag, piChat } from './src/pi.mjs';
 
 const help = `Type a line to save it, or /send ID text to use a stable retry ID.
 /history [after-message]   /search phrase       /search-before message-number phrase
-/context                   /changes [cursor]
+/context                   /changes [cursor]   /resolve unanswered-message-number
+/compose then /end on its own line to send multiple lines as one message, or /cancel
 /remember fact|inference message-number text    /memory [phrase]
 /correct ID fact|inference message-number text  /forget ID   /erase message-number
 /delegate ID project brief    /tasks    /task ID    /decide ID review-seq accept|decline
@@ -31,7 +33,9 @@ function show(text) {
 }
 
 function message(row) {
-  show(`#${row.seq} ${row.role}${row.replyTo ? ` ↩ #${row.replyTo}` : ''}: ${row.text ?? '[erased]'}`);
+  const [first, ...rest] = (row.text ?? '[erased]').split('\n');
+  show(`#${row.seq} ${row.role}${row.replyTo ? ` ↩ #${row.replyTo}` : ''}: ${first}`);
+  for (const line of rest) show(`  ${line}`);
 }
 
 function event(row) {
@@ -60,14 +64,14 @@ function displayContext(chat) {
     show(`Summary #${firstSeq}–#${lastSeq}: ${text}`);
   }
   snapshot.recent.forEach(message);
-  for (const seq of chat.unanswered()) show(`Unanswered #${seq}. No automatic retry.`);
+  for (const seq of chat.unanswered()) show(`Unanswered #${seq}. No automatic retry. /resolve ${seq} to mark uncertain.`);
   snapshot.memories.forEach(memory);
   for (const { task, project, seq, status } of snapshot.tasks) {
     show(`task ${task} (${project}) @${seq} [${status}]`);
   }
 }
 
-async function handle(chat, line) {
+async function handle(chat, line, respond) {
   const [command, args] = split(line);
   const [id, rest] = split(args);
   const [key, body] = split(rest);
@@ -77,6 +81,7 @@ async function handle(chat, line) {
     case '/search': return chat.search(args).forEach(message);
     case '/search-before': return chat.search(rest, number(id)).forEach(message);
     case '/context': return displayContext(chat);
+    case '/resolve': return message(chat.resolve(number(args)));
     case '/changes': {
       const changes = chat.sync(number(args || '0'));
       for (const row of changes) {
@@ -106,17 +111,22 @@ async function handle(chat, line) {
     default: {
       if (line.startsWith('/') && command !== '/send') throw new Error('Unknown command. Try /help.');
       const { message: owner, reply } = command === '/send'
-        ? await chat.send(id, rest, offlineReply)
-        : await chat.send(randomUUID(), line, offlineReply);
+        ? await chat.send(id, rest, respond)
+        : await chat.send(randomUUID(), line, respond);
       message(owner);
       if (reply) message(reply);
       else show('Unanswered. No automatic retry.');
+      return !reply || reply.role === 'stop' ? 'stopped' : 'answered';
     }
   }
 }
 
-const dir = process.argv[2];
-if (!dir || process.argv.length !== 3) throw new Error('Usage: node chat.mjs <private-directory>');
+const [dir, mode, sdk, confirmation] = process.argv.slice(2);
+if (!dir || (process.argv.length !== 3 &&
+    (process.argv.length !== 6 || mode !== '--live' || confirmation !== liveFlag))) {
+  throw new Error(`Usage: node chat.mjs <private-directory> [--live /absolute/path/to/pi-sdk/dist/index.js ${liveFlag}]`);
+}
+const pi = mode === '--live' ? piChat(sdk, confirmation) : null;
 process.umask(0o077);
 mkdirSync(dir, { recursive: true, mode: 0o700 });
 const info = lstatSync(dir);
@@ -130,18 +140,61 @@ if (file && (!file.isFile() || (file.mode & 0o077) || file.uid !== process.getui
 }
 const chat = new Conversation(path);
 try {
-  console.log('Steward · local preview · no model or dispatch · /help for commands');
+  console.log(pi
+    ? 'Steward · live ChatGPT · Astra 6.3 Max · chat only · /help for commands'
+    : 'Steward · local preview · no model or dispatch · /help for commands');
   displayContext(chat);
   const input = createInterface({ input: process.stdin, output: process.stdout, prompt: 'you> ' });
+  const controller = new AbortController();
+  function interrupt() {
+    controller.abort();
+    input.close();
+  }
+  input.once('SIGINT', interrupt);
+  process.once('SIGINT', interrupt);
+  process.once('SIGTERM', interrupt);
+  let requested = false;
+  function respond(snapshot, text) {
+    if (!pi) return offlineReply(snapshot);
+    requested = true;
+    show('Steward is thinking… Ctrl-C to stop.');
+    return pi.respond(snapshot, text, controller.signal);
+  }
+  let draft;
   if (input.terminal) input.prompt();
   for await (const line of input) {
-    if (line.trim() === '/quit') break;
+    if (controller.signal.aborted) break;
+    let command = line.trim();
+    if (draft) {
+      if (command === '/end' || command === '/cancel') {
+        // A pasted line beginning with a slash is still data, not a command.
+        command = command === '/end' ? `/send ${randomUUID()} ${draft.join('\n')}` : '';
+        draft = undefined;
+        input.setPrompt('you> ');
+      } else {
+        draft.push(line);
+        command = '';
+      }
+    } else if (command === '/compose') {
+      draft = [];
+      input.setPrompt('... ');
+      command = '';
+    } else if (command === '/quit') break;
+    requested = false;
     try {
-      if (line.trim()) await handle(chat, line.trim());
+      if (command && await handle(chat, command, respond) === 'stopped' && pi) {
+        show('Stopped. No retry or fallback. Review the turn before starting a new session.');
+        process.exitCode = 1;
+        break;
+      }
     } catch (error) {
       show(`Error: ${error.message}`);
+      if (requested) {
+        process.exitCode = 1;
+        break;
+      }
     }
-    if (input.terminal) input.prompt();
+    if (input.terminal && !controller.signal.aborted) input.prompt();
   }
 } finally {
   chat.close();
