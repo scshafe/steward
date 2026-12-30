@@ -1,18 +1,14 @@
 import { DatabaseSync } from 'node:sqlite';
+import { required, transaction } from './store.mjs';
 
 const nextRole = { queued: 'brain', assigned: 'implementer', proposed: 'reviewer' };
-
-function required(value) {
-  if (typeof value !== 'string' || !value.trim()) throw new Error('Expected nonempty text');
-  return value;
-}
 
 // One local owner. The journal is the authority; a model summary never advances a task.
 export class Journal {
   #db;
 
   constructor(path) {
-    this.#db = new DatabaseSync(path);
+    this.#db = path instanceof DatabaseSync ? path : new DatabaseSync(path);
     this.#db.exec(`
       PRAGMA busy_timeout = 5000;
       CREATE TABLE IF NOT EXISTS events (
@@ -39,11 +35,21 @@ export class Journal {
     return this.#db.prepare('SELECT * FROM events WHERE task = ? ORDER BY seq DESC LIMIT 1').get(task);
   }
 
+  tasks() {
+    return this.#db.prepare(`
+      SELECT * FROM events WHERE seq IN (SELECT max(seq) FROM events GROUP BY task)
+      ORDER BY seq DESC
+    `).all();
+  }
+
+  taskHistory(task) {
+    return this.#db.prepare('SELECT * FROM events WHERE task = ? ORDER BY seq').all(required(task));
+  }
+
   // Serialize the read and append, including across separate worker processes.
   #change(task, transition) {
     required(task);
-    this.#db.exec('BEGIN IMMEDIATE');
-    try {
+    return transaction(this.#db, () => {
       const current = this.latest(task);
       const event = transition(current);
       if (event) {
@@ -52,13 +58,8 @@ export class Journal {
         `).run(task, required(event.project ?? current?.project), event.actor, event.status,
           required(event.text));
       }
-      const result = event ? this.latest(task) : current;
-      this.#db.exec('COMMIT');
-      return result;
-    } catch (error) {
-      this.#db.exec('ROLLBACK');
-      throw error;
-    }
+      return event ? this.latest(task) : current;
+    });
   }
 
   submit(task, project, text) {

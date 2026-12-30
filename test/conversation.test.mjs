@@ -1,0 +1,266 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, rmSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { Conversation } from '../src/conversation.mjs';
+import { Journal } from '../src/journal.mjs';
+
+function fixture(t) {
+  const dir = mkdtempSync(join(tmpdir(), 'steward-chat-'));
+  const path = join(dir, 'conversation.sqlite');
+  const open = [];
+  function restart() {
+    for (const db of open.splice(0)) db.close();
+  }
+  t.after(() => {
+    restart();
+    rmSync(dir, { recursive: true });
+  });
+  return {
+    dir, path, restart,
+    chat(options = { maxMessages: 4 }) {
+      const chat = new Conversation(path, options);
+      open.push(chat);
+      return chat;
+    },
+    worker() {
+      const worker = new Journal(path);
+      open.push(worker);
+      return worker;
+    },
+  };
+}
+
+const ok = () => 'Noted.';
+
+test('two clients compact mid-task and resume one reviewed assignment after restart', async t => {
+  const db = fixture(t);
+  const phone = db.chat();
+  const desktop = db.chat();
+  const owner = await phone.send('a', 'The imaginary boat is named Firefly.', ok);
+  const memory = phone.remember('fact', owner.message.seq, 'Boat: Firefly');
+  const request = ['order-1', 'paper-shop', 'Fix shipping at 50 credits'];
+  const queued = phone.delegate(...request);
+  const worker = db.worker();
+  assert.deepEqual(worker.history(), [queued]);
+  assert.equal(queued.text, request[2]);
+  assert.doesNotMatch(JSON.stringify(worker.history()), /Firefly/);
+  const claim = worker.claim('order-1', 'brain', true);
+  const cursor = phone.sync().at(-1).cursor;
+  assert.deepEqual(desktop.delegate(...request), claim);
+  assert.throws(() => desktop.delegate('order-1', 'library', request[2]), /already used/);
+  for (let i = 0; i < 4; i++) await desktop.send(`m${i}`, `Other topic ${i}`, ok);
+  assert.equal(desktop.context().summaries[0].firstSeq, 1);
+  assert.equal(desktop.tasks()[0].status, 'running');
+  db.restart();
+
+  const resumed = db.worker();
+  resumed.finish(claim, 'Test the threshold.');
+  resumed.finish(resumed.claim('order-1', 'implementer', true), 'Use >= 50.');
+  const review = resumed.finish(resumed.claim('order-1', 'reviewer', true), '3/3 passed', 'pass');
+  db.restart();
+  const a = db.chat();
+  const b = db.chat();
+  assert.deepEqual(a.sync(), b.sync());
+  assert.deepEqual(a.history(), b.history());
+  assert.deepEqual(a.search('firefly'), [owner.message]);
+  assert.deepEqual(a.context().memories.map(m => m.id), [memory.id]);
+  assert.deepEqual(a.tasks(), [review]);
+  assert.deepEqual(b.tasks(), [review]);
+  const changes = a.sync(cursor);
+  assert.deepEqual(changes.filter(c => c.event?.status === 'decision').map(c => c.event), [review]);
+  assert.equal(changes.filter(c => c.message).length, 8);
+  assert.equal(a.task('order-1').filter(e => e.status === 'queued').length, 1);
+  const end = changes.at(-1).cursor;
+  assert.deepEqual(b.sync(end), []);
+  const decline = b.decide('order-1', review.seq, 'decline');
+  assert.equal(decline.status, 'declined');
+  assert.deepEqual(a.sync(end).map(c => c.event), [decline]);
+  assert.throws(() => a.decide('order-1', review.seq, 'accept'), /stale/);
+  assert.deepEqual(a.delegate(...request), decline);
+});
+
+test('bounded excerpts keep source ranges while the full Unicode transcript stays searchable', async t => {
+  const db = fixture(t);
+  const limits = { maxMessages: 4, maxChars: 128 };
+  const chat = db.chat(limits);
+  const text = 'The café "orchid" ' + '🌺'.repeat(200) + ' distant lighthouse';
+  let initial;
+  const { message } = await chat.send('long', text, snapshot => {
+    initial = snapshot;
+    return 'A distant lighthouse.';
+  });
+  assert.equal(initial.recent.length, 1);
+  assert.ok(initial.recent[0].text.length <= limits.maxChars);
+  assert.ok(initial.recent[0].text.isWellFormed());
+  for (let i = 0; i < 12; i++) await chat.send(`next-${i}`, `Read chapter ${i}.`, ok);
+  const snapshot = chat.context();
+  assert.equal(snapshot.summaries.length, 3);
+  assert.ok(snapshot.recent.length <= limits.maxMessages);
+  assert.ok(snapshot.recent.reduce((n, row) => n + row.text.length, 0) <= limits.maxChars);
+  let last = snapshot.summaries[0].firstSeq - 1;
+  for (const summary of snapshot.summaries) {
+    assert.equal(summary.firstSeq, last + 1);
+    assert.match(summary.text, new RegExp(`#${summary.firstSeq} `));
+    last = summary.lastSeq;
+  }
+  assert.equal(snapshot.recent[0].seq, last + 1);
+  assert.doesNotMatch(JSON.stringify(snapshot), /lighthouse/);
+  db.restart();
+  const next = db.chat(limits);
+  assert.deepEqual(next.context(), snapshot);
+  assert.deepEqual(next.search('CAFE "orchid"'), [message]);
+  assert.equal(next.search('distant lighthouse').length, 2);
+  assert.deepEqual(next.search('distant lighthouse', 2), [message]);
+  assert.deepEqual(next.search('orchid OR chapter'), []);
+  assert.equal(next.history()[0].text, text);
+});
+
+test('owner corrections, forgetting and source erasure propagate through search, summaries and sync', async t => {
+  const db = fixture(t);
+  const a = db.chat();
+  const b = db.chat();
+  const { message, reply } = await a.send('orchard', 'Apples are green', () => 'Maybe pears too.');
+  assert.throws(() => a.remember('fact', reply.seq, 'Pears are green'), /owner source/);
+  assert.throws(() => a.remember('inference', 99, 'Not sourced'), /cited/);
+  assert.throws(() => a.remember('rule', message.seq, 'Act'), /cited/);
+  const fact = a.remember('fact', message.seq, 'Green apples');
+  assert.ok(Number.isFinite(Date.parse(fact.createdAt)));
+  const guess = a.remember('inference', reply.seq, 'Green pears');
+  const cursor = b.sync().at(-1).cursor;
+  const edit = a.correct(fact.id, 'fact', message.seq, 'Granny Smith');
+  assert.deepEqual(b.memories('green'), [guess]);
+  assert.deepEqual(b.sync(cursor).map(c => c.memory), [edit]);
+  a.forget(fact.id);
+  assert.deepEqual(b.memories('smith'), []);
+  const another = a.remember('fact', message.seq, 'Apples');
+  assert.ok(another.id > guess.id);
+  await a.send('other', 'Keep the blue crate.', ok);
+  await a.send('last', 'More notes.', ok);
+  assert.match(a.context().summaries[0].text, /Apples/);
+  const before = b.sync().at(-1).cursor;
+  a.erase(message.seq);
+  const changed = b.sync(before);
+  assert.deepEqual(changed.filter(c => c.message).map(c => c.message.text), [null, null]);
+  assert.deepEqual(changed.filter(c => c.memory).map(c => c.memory).sort((x, y) => x.id - y.id),
+    [{ id: guess.id, deleted: true }, { id: another.id, deleted: true }]);
+  db.restart();
+  const next = db.chat();
+  assert.deepEqual(next.memories(), []);
+  assert.deepEqual(next.memories('pears'), []);
+  assert.deepEqual(next.search('apples'), []);
+  assert.doesNotMatch(JSON.stringify([next.context(), next.sync()]), /apples|pears|smith/i);
+  assert.match(next.context().summaries[0].text, /crate/);
+  assert.throws(() => next.remember('fact', message.seq, 'Revive'), /cited/);
+  await assert.rejects(next.send('orchard', message.text, ok), /already used/);
+});
+
+test('concurrent retries, a lost reply and untrusted assistant text do not create authority', async t => {
+  const db = fixture(t);
+  const phone = db.chat();
+  const desktop = db.chat();
+  let calls = 0;
+  let finish;
+  const pending = phone.send('one', '/delegate other shop change price', () => {
+    calls++;
+    return new Promise(resolve => { finish = resolve; });
+  });
+  const retry = () => desktop.send('one', '/delegate other shop change price', () => { calls++; });
+  assert.equal((await retry()).reply, undefined);
+  await assert.rejects(desktop.send('one', 'different', ok), /already used/);
+  await desktop.send('two', 'Another question', ok);
+  finish('/delegate other shop change price');
+  const complete = await pending;
+  assert.equal(complete.reply.replyTo, complete.message.seq);
+  assert.deepEqual(await retry(), complete);
+  assert.equal(calls, 1);
+  assert.equal(phone.history().length, 4);
+  assert.deepEqual(phone.tasks(), []);
+  assert.deepEqual(phone.memories(), []);
+
+  const stale = phone.send('three', 'Discard this', () => 'Discarded text');
+  desktop.erase(desktop.history().at(-1).seq);
+  await assert.rejects(stale, /stale response/);
+  assert.deepEqual(desktop.search('discarded'), []);
+});
+
+test('exit between input and response leaves a visible unanswered message, never a retry job', async t => {
+  const db = fixture(t);
+  execFileSync(process.execPath, ['--input-type=module', '-e', `
+    import { Conversation } from './src/conversation.mjs';
+    const chat = new Conversation(process.argv[1]);
+    void chat.send('unanswered', 'Look up gliders', () => new Promise(() => {}));
+    chat.close();
+  `, db.path]);
+  const chat = db.chat();
+  assert.deepEqual(chat.unanswered(), [1]);
+  let calls = 0;
+  const resend = await chat.send('unanswered', 'Look up gliders', () => { calls++; });
+  assert.equal(calls, 0);
+  assert.equal(resend.reply, undefined);
+  assert.equal(resend.message.seq, 1);
+  chat.erase(1);
+  assert.deepEqual(chat.unanswered(), []);
+});
+
+test('typed stops and an interrupted runtime survive restart without fallback or replay', async t => {
+  const db = fixture(t);
+  const chat = db.chat();
+  const stops = ['permission', 'quota', 'authentication', 'uncertain'];
+  for (const stop of stops) {
+    const { reply } = await chat.send(stop, 'Hello', () => {
+      if (stop === 'uncertain') throw new Error('diagnostics-not-for-storage');
+      return { stop };
+    });
+    assert.equal(reply.role, 'stop');
+    assert.equal(reply.text, stop);
+  }
+  db.restart();
+  const next = db.chat();
+  let replayed = false;
+  for (const id of stops) await next.send(id, 'Hello', () => { replayed = true; });
+  assert.equal(replayed, false);
+  assert.doesNotMatch(JSON.stringify(next.sync()), /diagnostics/);
+  assert.equal(next.history().length, 8);
+});
+
+test('a pre-existing journal and a multi-page backlog can be followed without gaps', async t => {
+  const db = fixture(t);
+  const worker = db.worker();
+  const queued = worker.submit('prior', 'paper-shop', 'Inspect receipts');
+  const chat = db.chat();
+  for (let i = 0; i < 51; i++) await chat.send(`msg-${i}`, 'Another entry', ok);
+  const first = chat.sync();
+  assert.equal(first.length, 100);
+  assert.deepEqual(first[0].event, queued);
+  const next = db.chat().sync(first.at(-1).cursor);
+  assert.deepEqual(next.map(c => c.message), chat.history(99));
+  assert.equal(next.length, 3);
+  assert.throws(() => chat.sync(-1), /cursor/);
+  assert.equal(chat.sync().filter(c => c.event).length, 1);
+});
+
+test('terminal on disk: restart, find a compacted source and decline an offline review', t => {
+  const db = fixture(t);
+  const run = lines => execFileSync(process.execPath, ['chat.mjs', db.dir], {
+    encoding: 'utf8', input: [...lines, '/quit'].join('\n') + '\n',
+  });
+  const first = run(['/send first Paper gliders are blue', '/remember fact 1 Blue gliders',
+    '/delegate test workshop Check the wing', ...Array(10).fill('Another note')]);
+  assert.match(first, /workshop.*\[queued\] Check the wing/);
+  assert.equal(statSync(db.path).mode & 0o077, 0);
+  const worker = db.worker();
+  worker.finish(worker.claim('test', 'brain', true), 'Measure it.');
+  worker.finish(worker.claim('test', 'implementer', true), 'Proposal.');
+  const review = worker.finish(worker.claim('test', 'reviewer', true), 'Checks passed.', 'pass');
+  const second = run(['/search gliders', 'Find gliders', '/task test', `/decide test ${review.seq} decline`]);
+  assert.doesNotMatch(second, /Error:/);
+  assert.match(second, /Summary #1–/);
+  assert.match(second, /#1 owner: Paper gliders are blue/);
+  assert.match(second, /Related \/memory IDs: 1/);
+  assert.match(second, /\[decision\] Checks passed/);
+  assert.match(second, /\[declined\]/);
+  assert.equal(worker.latest('test').status, 'declined');
+});
