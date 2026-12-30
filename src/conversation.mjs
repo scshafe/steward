@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { WorkingContext } from './context.mjs';
 import { Journal } from './journal.mjs';
-import { required, transaction } from './store.mjs';
+import { required, streamId, transaction } from './store.mjs';
 
 const schema = readFileSync(new URL('./owner.sql', import.meta.url), 'utf8');
 const stops = ['quota', 'authentication', 'permission', 'uncertain'];
@@ -24,6 +24,7 @@ export class Conversation {
   #journal;
   #context;
   #readOnly;
+  #stream;
 
   constructor(path, { readOnly = false, terminalMode, ...limits } = {}) {
     this.#readOnly = readOnly;
@@ -31,12 +32,14 @@ export class Conversation {
     try {
       this.#journal = new Journal(this.#db, { readOnly });
       this.#context = new WorkingContext(this.#db, limits);
-      if (readOnly) return;
-      transaction(this.#db, () => {
-        this.#db.exec(schema);
-        if (terminalMode) this.#checkMode(terminalMode);
-        this.#context.compact();
-      });
+      if (!readOnly) {
+        transaction(this.#db, () => {
+          this.#db.exec(schema);
+          if (terminalMode) this.#checkMode(terminalMode);
+          this.#context.compact();
+        });
+      }
+      this.#stream = streamId(this.#db);
     } catch (error) {
       this.close();
       throw error;
@@ -57,11 +60,19 @@ export class Conversation {
     this.#db.close();
   }
 
+  #head() {
+    return this.#db.prepare('SELECT coalesce(max(cursor), 0) AS cursor FROM updates').get().cursor;
+  }
+
+  #position(cursor) {
+    return { cursor, bookmark: this.#stream ? `${this.#stream}:${cursor}` : null };
+  }
+
   // Read the opening screen and its high-water mark in the same snapshot. An
   // event arriving during display will be in the next sync page, not lost.
   resume() {
     return transaction(this.#db, () => {
-      const { cursor } = this.#db.prepare('SELECT coalesce(max(cursor), 0) AS cursor FROM updates').get();
+      const position = this.#position(this.#head());
       const recent = this.#db.prepare(`
         SELECT seq, role, replyTo, createdAt,
           CASE WHEN length(text) > 240 THEN substr(text, 1, 239) || '…' ELSE text END AS text
@@ -71,7 +82,7 @@ export class Conversation {
         SELECT seq, task, project FROM events WHERE status = 'decision'
           AND seq IN (SELECT max(seq) FROM events GROUP BY task) ORDER BY seq
       `).all();
-      return { cursor, recent, pending, unanswered: this.unanswered() };
+      return { ...position, recent, pending, unanswered: this.unanswered() };
     }, { readOnly: true });
   }
 
@@ -139,19 +150,37 @@ export class Conversation {
   // One cursor across chat, memory edits and task events. Upsert by entity ID,
   // not cursor; an erasure updates the original item rather than appending text.
   sync(after = 0) {
+    return this.syncPage(cursor(after)).changes;
+  }
+
+  // Validate a reconnect before returning any content. A bare numeric cursor
+  // is for callers already attached to this database, never a portable mark.
+  syncPage(after) {
     return transaction(this.#db, () => {
+      const head = this.#head();
+      if (typeof after === 'string') {
+        const offset = Number(after.slice(after.indexOf(':') + 1));
+        if (!Number.isSafeInteger(offset) || offset < 0 || offset > head ||
+            this.#position(offset).bookmark !== after) {
+          throw new RangeError('Invalid or stale bookmark. Check the store or start --view without a bookmark.');
+        }
+        after = offset;
+      }
       const updates = this.#db.prepare(`
         SELECT * FROM updates WHERE cursor > ? ORDER BY cursor LIMIT 100
       `).all(cursor(after));
       const message = this.#db.prepare('SELECT * FROM messages WHERE seq = ?');
       const event = this.#db.prepare('SELECT * FROM events WHERE seq = ?');
       const memory = this.#db.prepare('SELECT * FROM memories WHERE id = ?');
-      return updates.map(row => {
+      const changes = updates.map(row => {
         const { cursor } = row;
         if (row.message) return { cursor, message: message.get(row.message) };
         if (row.event) return { cursor, event: event.get(row.event) };
         return { cursor, memory: memory.get(row.memory) ?? { id: row.memory, deleted: true } };
       });
+      // Return the last delivered position, not the head of an unread backlog.
+      const position = this.#position(changes.at(-1)?.cursor ?? after);
+      return { ...position, changes, more: position.cursor < head };
     }, { readOnly: true });
   }
 

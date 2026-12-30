@@ -85,6 +85,28 @@ send, approve or edit. It is not a permission boundary against another program
 running as the same user. `/changes N` reads the next page after sync cursor N.
 Use `/quit` to exit the viewer.
 
+**Catch up after a disconnect.** Copy the value after `Bookmark:` in the viewer
+once you have read that page. To reconnect, set `BOOKMARK` to that value and
+run:
+
+```sh
+node chat.mjs "$STORE" --view "$BOOKMARK"
+```
+
+Leave the viewer open while it catches up. It shows up to 100 changes at a time,
+then follows new updates. An edit replaces the old version; an erasure appears
+as a deletion, not the erased text. If you exit partway, keep the last bookmark
+you read. An older one can repeat **display**, never requests or decisions.
+Without a bookmark, the viewer starts with recent previews, not all missed
+changes. Use `/recent` for the current overview at any time.
+
+A bookmark contains a store identifier and cursor, not message content or access
+rights. A different store, a snapshot or a restored copy rejects it. Check the
+directory before starting a new view. Older stores without bookmarks can still
+be read. Only opening a compatible writer initializes a new bookmark stream.
+
+### Recover an interrupted turn
+
 A live send prints the saved owner number before calling Pi. If the terminal
 disappears, **check before resending**. `--status` reports the latest owner
 message; `node chat.mjs "$STORE" --status 12` checks owner message 12. Output
@@ -126,8 +148,10 @@ node snapshot.mjs "$STORE" "$SAVE" &&
 The tool uses SQLite online backup and checks integrity and foreign keys before
 publishing the copy. Compare recent turns, search, cited memory and the task
 inbox. A snapshot includes the mode and journal, not Pi credentials or spending
-consent. Retain a protected independent copy and expire obsolete ones. A copy
-can reintroduce erased content or lack newer submissions and decisions.
+consent. Each verified copy gets a new bookmark stream. A manual file copy
+does not provide that protection. Retain a protected independent copy and
+expire obsolete ones. A copy can reintroduce erased content or lack newer
+submissions and decisions.
 
 Do not run two writers on divergent copies. If recovery is needed, stop writers,
 keep the original, inspect the restored copy and reconcile later changes before

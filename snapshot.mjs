@@ -4,6 +4,7 @@ import { linkSync, mkdirSync, rmdirSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { backup, DatabaseSync } from 'node:sqlite';
 import { privateStore } from './src/private-store.mjs';
+import { streamId } from './src/store.mjs';
 
 const [source, destination] = process.argv.slice(2);
 if (!source || !destination || process.argv.length !== 4) {
@@ -20,8 +21,15 @@ try {
   const pending = join(directory, '.pending.sqlite');
   try {
     await backup(input, pending);
-    const check = new DatabaseSync(pending, { readOnly: true });
+    const check = new DatabaseSync(pending);
     try {
+      // A restored copy can reuse cursor numbers for entirely different
+      // changes. A source bookmark must never skip those changes silently.
+      const prior = streamId(check);
+      if (prior) {
+        check.exec('INSERT OR REPLACE INTO sync_stream(singleton) VALUES (1)');
+        if (streamId(check) === prior) throw new Error('Snapshot must start a new sync stream');
+      }
       if (check.prepare('PRAGMA integrity_check').get().integrity_check !== 'ok' ||
           check.prepare('PRAGMA foreign_key_check').get()) {
         throw new Error('Snapshot failed integrity checks');

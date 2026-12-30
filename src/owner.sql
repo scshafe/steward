@@ -35,6 +35,14 @@ CREATE INDEX IF NOT EXISTS recent_memory ON memories(updatedAt, id);
 CREATE VIRTUAL TABLE IF NOT EXISTS message_search USING fts5(text);
 CREATE VIRTUAL TABLE IF NOT EXISTS memory_search USING fts5(text);
 
+-- Bookmarks identify a particular update stream, not a user or permission.
+-- The snapshot tool assigns each copy a new stream before publishing it.
+CREATE TABLE IF NOT EXISTS sync_stream (
+  singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+  id TEXT NOT NULL DEFAULT (lower(hex(randomblob(16))))
+) STRICT;
+INSERT INTO sync_stream(singleton) SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM sync_stream);
+
 -- A resumable projection, not another copy of the content. Replacing an item
 -- moves it to the end so reconnecting clients also get edits and deletions.
 CREATE TABLE IF NOT EXISTS updates (
