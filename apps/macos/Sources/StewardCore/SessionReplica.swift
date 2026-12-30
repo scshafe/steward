@@ -14,6 +14,7 @@ final class SessionReplica {
         let anchor: Int?
         let draft: Draft
         let receipts: [Receipt]
+        let recoverable: [UUID]
         let canSubmit: Bool
         var activity: [Event] { events.filter { $0.kind == .tool } }
     }
@@ -23,15 +24,29 @@ final class SessionReplica {
         let stream: SessionStream
         var epoch = 0
         var advertisedHead = 0
+        var latestErasure = 0
         var timeline = Timeline()
         var draft = Draft(version: 0, text: "")
         var receipts: [Receipt] = []
-        var pending: Receipt? { receipts.last.flatMap { $0.status == .settled ? nil : $0 } }
+        var pending: Receipt? { receipts.last.flatMap { $0.status.final ? nil : $0 } }
+        // An unknown handoff keeps only a local comparison digest, not an
+        // outbox. Rejected text comes back under a current history grant.
+        var handoffDigest: Data?
+        var rejected: [UUID: String] = [:]
+        var lookup: Admission? { pending?.admission ?? (handoffDigest != nil ? receipts.last?.admission : nil) }
 
         var valid: Bool {
-            guard format == 1, epoch >= 0, advertisedHead >= timeline.cursor, timeline.valid,
+            guard format == 2, epoch >= 0, advertisedHead >= timeline.cursor, timeline.valid,
+                  latestErasure >= 0, latestErasure <= advertisedHead,
                   epoch > 0 || (advertisedHead == 0 && receipts.isEmpty),
-                  receipts.dropLast().allSatisfy({ $0.status == .settled }) else { return false }
+                  receipts.dropLast().allSatisfy({ $0.status.final }) else { return false }
+            if let handoffDigest {
+                guard handoffDigest.count == 32, let last = receipts.last,
+                      last.status == .unknown || (last.status == .rejected && rejected[last.admission.id] == nil)
+                else { return false }
+            } else if pending?.status == .unknown { return false }
+            let denials = Set(receipts.filter { $0.status == .rejected }.map { $0.admission.id })
+            guard rejected.allSatisfy({ denials.contains($0.key) && Submission.permits($0.value) }) else { return false }
             var seen = Set<UUID>()
             var lastVersion: UInt64 = 0
             for receipt in receipts {
@@ -51,6 +66,7 @@ final class SessionReplica {
     private var grant = HistoryGrant.withheld
     private var interruptions: Set<Interruption> = []
     private var inFlight: ReadRequest?
+    private var boundary: Int?
     private var writerReady = false
     private var maySubmit = false
     private var fault: ReplicaError?
@@ -64,7 +80,7 @@ final class SessionReplica {
             guard decoded.stream == stream else { throw ReplicaError.wrongStream }
             image = decoded
         } else {
-            image = Image(format: 1, stream: stream)
+            image = Image(format: 2, stream: stream)
         }
         // An old file cannot confer disclosure, a connection or writer rights.
     }
@@ -76,7 +92,7 @@ final class SessionReplica {
     }
     private var canSubmit: Bool {
         visible && connection == .connected && inFlight == nil && writerReady && maySubmit && image.pending == nil
-            && !draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && image.handoffDigest == nil && Submission.permits(draft.text)
     }
 
     func presentation(in window: String) -> Presentation {
@@ -85,7 +101,9 @@ final class SessionReplica {
                      historyVisible: visible, events: visible ? image.timeline.events : [],
                      provisional: visible ? image.timeline.provisional : [],
                      anchor: visible ? image.timeline.anchor(in: window) : nil,
-                     draft: draft, receipts: image.receipts, canSubmit: canSubmit)
+                     draft: draft, receipts: image.receipts,
+                     recoverable: visible ? image.receipts.map { $0.admission.id }.filter { image.rejected[$0] != nil } : [],
+                     canSubmit: canSubmit)
     }
 
     func pin(_ event: Int, in window: String) throws {
@@ -98,6 +116,17 @@ final class SessionReplica {
         try commit { $0.draft = Draft(version: version + 1, text: text) }
     }
 
+    // Explicit review action, not a callback. Never overwrite draft B or reuse
+    // the refused version/ID. A second explicit action is required to send.
+    func restoreRejected(_ id: UUID, replacing version: UInt64) throws {
+        guard visible, draft.text.isEmpty, let text = image.rejected[id] else { throw ReplicaError.blocked }
+        guard draft.version == version, version < UInt64.max else { throw ReplicaError.staleDraft }
+        try commit {
+            $0.draft = Draft(version: version + 1, text: text)
+            $0.rejected.removeValue(forKey: id)
+        }
+    }
+
     // Freeze precisely the version visible at Send. The same checkpoint burns
     // that version, records uncertainty and starts an independent empty draft.
     func handOff(version: UInt64) throws -> Submission {
@@ -108,6 +137,7 @@ final class SessionReplica {
         let text = draft.text
         try commit {
             $0.receipts.append(Receipt(admission: admission, status: .unknown))
+            $0.handoffDigest = replayDigest(Data(text.utf8))
             $0.draft = Draft(version: version + 1, text: "")
         }
         return Submission(admission: admission, text: text)
@@ -115,6 +145,7 @@ final class SessionReplica {
 
     func disconnect() {
         inFlight = nil
+        boundary = nil
         writerReady = false
         connection = .offline
         if grant != .allowOffline { grant = .withheld }
@@ -133,6 +164,7 @@ final class SessionReplica {
     }
 
     func expireHistoryAccess() {
+        boundary = nil
         grant = .withheld
         inFlight = nil
         writerReady = false
@@ -147,7 +179,7 @@ final class SessionReplica {
             connection = .reconnecting
             grant = .withheld
         }
-        let request = ReadRequest(stream: image.stream, after: cursor, lookup: image.pending?.admission)
+        let request = ReadRequest(stream: image.stream, after: cursor, lookup: image.lookup)
         inFlight = request
         return request
     }
@@ -162,19 +194,26 @@ final class SessionReplica {
             guard page.epoch > 0, page.epoch >= image.epoch, page.head >= image.advertisedHead else {
                 throw ReplicaError.invalidHistory
             }
+            if boundary == nil || page.epoch != image.epoch { boundary = page.head }
             try commit { next in
+                if let floor = page.latestErasure {
+                    guard floor >= next.latestErasure, floor <= page.head else { throw ReplicaError.invalidHistory }
+                    next.latestErasure = floor
+                }
                 if page.grant == .withheld {
                     // Status-only reads can settle a receipt, never import text
                     // or advance the history cursor to an unseen high-water mark.
-                    guard page.changes.isEmpty else { throw ReplicaError.invalidHistory }
+                    guard page.changes.isEmpty, page.rejectedText == nil else { throw ReplicaError.invalidHistory }
                 } else {
+                    for change in page.changes {
+                        if case .erase = change.body {
+                            guard change.sequence <= (page.latestErasure ?? page.head) else { throw ReplicaError.invalidHistory }
+                            next.latestErasure = max(next.latestErasure, change.sequence)
+                        }
+                    }
                     try next.timeline.apply(page.changes, through: page.head)
                 }
-                if let receipt = page.receipt {
-                    guard receipt.admission == read.lookup, receipt.admission == next.pending?.admission,
-                          receipt.status != .unknown else { throw ReplicaError.invalidHistory }
-                    next.receipts[next.receipts.count - 1] = receipt
-                }
+                try Self.applyReceipt(page, requested: read.lookup, to: &next)
                 next.epoch = page.epoch
                 next.advertisedHead = page.head
             }
@@ -184,16 +223,41 @@ final class SessionReplica {
             fault = error as? ReplicaError ?? .checkpoint
             throw error
         }
-        if page.grant != .withheld && cursor < page.head {
-            connection = .reconnecting
-            grant = .withheld
-            return try requestRead()
-        }
-        connection = .connected
-        grant = page.grant
+        // Freeze the initial catch-up target. Tail publication cannot move it,
+        // but a newer removal must be applied before disclosing any old rows.
+        let behind = page.grant != .withheld && cursor < page.head
+        let ready = !behind || (cursor >= (boundary ?? page.head) && cursor >= (page.latestErasure ?? page.head))
+        connection = ready ? .connected : .reconnecting
+        grant = ready ? page.grant : .withheld
         writerReady = page.writerReady
-        maySubmit = page.maySubmit && !page.busy
+        maySubmit = !behind && page.maySubmit && !page.busy
+        if behind { return try requestRead() }
+        boundary = nil
         return nil
+    }
+
+    private static func applyReceipt(_ page: ReplayPage, requested: Admission?, to next: inout Image) throws {
+        guard let receipt = page.receipt else {
+            guard page.rejectedText == nil else { throw ReplicaError.invalidHistory }
+            return
+        }
+        guard receipt.admission == requested, requested == next.lookup, let previous = next.receipts.last,
+              receipt.status != .unknown, previous.status != .rejected || receipt.status == .rejected else {
+            throw ReplicaError.invalidHistory
+        }
+        if receipt.status == .rejected {
+            guard previous.status != .accepted, let digest = next.handoffDigest else { throw ReplicaError.invalidHistory }
+            if page.grant != .withheld {
+                guard let text = page.rejectedText, Submission.permits(text), replayDigest(Data(text.utf8)) == digest
+                else { throw ReplicaError.invalidHistory }
+                next.rejected[receipt.admission.id] = text
+                next.handoffDigest = nil
+            }
+        } else {
+            guard page.rejectedText == nil else { throw ReplicaError.invalidHistory }
+            next.handoffDigest = nil
+        }
+        next.receipts[next.receipts.count - 1] = receipt
     }
 
     private func commit(_ update: (inout Image) throws -> Void) throws {

@@ -56,7 +56,7 @@ struct Reader: View {
                 ForEach(session.events) { event in
                     Group {
                         if terminal {
-                            TerminalRow(event: event, label: session.label(for: event), route: session.route, mono: style.mono)
+                            TerminalRow(event: event, session: $session, mono: style.mono)
                         } else {
                             ChatRow(event: event, session: $session, size: style.size, edit: beginDraft)
                         }
@@ -64,9 +64,9 @@ struct Reader: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .id(event.id)
                     .contextMenu {
-                        Button("Copy source") { copyText(event.source) }
+                        Button("Copy source") { if let source = session.source(for: event) { copyText(source) } }
                         if event.kind != .tool {
-                            Button("Edit as new draft") { beginDraft(event.source) }.disabled(!session.draft.isEmpty)
+                            Button("Edit as new draft") { beginDraft(event, false) }.disabled(!session.draft.isEmpty)
                         }
                     }
                 }
@@ -82,8 +82,8 @@ struct Reader: View {
         .accessibilityLabel(terminal ? "Terminal transcript, not a shell" : "Conversation")
     }
 
-    private func beginDraft(_ source: String) {
-        if session.startDraft(source) { composing = true }
+    private func beginDraft(_ event: StewardCore.Event, _ reply: Bool) {
+        if session.startDraft(from: event, reply: reply) { composing = true }
     }
 }
 
@@ -104,6 +104,9 @@ private struct LabBar: View {
                     Button(exercise.dropNextAck ? "Keep next acknowledgement" : "Drop next acknowledgement") {
                         session.simulate(.dropNextAck)
                     }
+                    Button(exercise.rejectNext ? "Allow next admission" : "Reject next admission") {
+                        session.simulate(.rejectNext)
+                    }
                     Button("Reload reader from memory") { session.simulate(.reloadReader) }
                     Button(exercise.historyWithheld ? "Restore sample history access" : "Withhold history") {
                         session.simulate(.toggleHistory)
@@ -113,9 +116,14 @@ private struct LabBar: View {
             HStack {
                 Text(exercise.receipt)
                 Spacer()
-                Text("Event \(exercise.cursor) · \(exercise.calls) runs").monospacedDigit()
+                Text("Event \(exercise.cursor) · \(exercise.confirmedRuns) confirmed").monospacedDigit()
             }.font(.caption).foregroundStyle(.secondary)
             if exercise.dropNextAck { Text("Next acknowledgement will be lost").font(.caption.bold()) }
+            if exercise.rejectNext { Text("Next submission will be refused").font(.caption.bold()) }
+            if let id = exercise.recoverable {
+                Button("Restore rejected text as a new draft") { session.simulate(.recover(id)) }
+                    .disabled(!session.draft.isEmpty).controlSize(.small)
+            }
         }.padding(.horizontal, 16).padding(.vertical, 10)
     }
 }
@@ -130,7 +138,7 @@ private struct Composer: View {
         VStack(spacing: 8) {
             if session.preview {
                 ScrollView {
-                    MarkdownBody(blocks: Block.parse(session.draft), size: style.size)
+                    MarkdownBody(blocks: Block.parse(session.draft), size: style.size, canCopy: { true })
                         .frame(maxWidth: .infinity, alignment: .leading).padding(6)
                 }.frame(height: 108)
             } else {

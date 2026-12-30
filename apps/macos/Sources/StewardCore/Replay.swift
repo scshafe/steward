@@ -1,4 +1,9 @@
 import Foundation
+#if os(Linux)
+import CReplayDigest
+#else
+import CryptoKit
+#endif
 
 // Portable M2 rehearsal. Not a transport, trust proof or Pi wire format.
 // A stream is one domain/session/branch/incarnation; an epoch fences writers
@@ -24,7 +29,10 @@ struct Admission: Codable, Equatable {
 }
 
 struct Receipt: Codable, Equatable {
-    enum Status: String, Codable { case unknown, accepted, settled }
+    enum Status: String, Codable {
+        case unknown, rejected, accepted, settled
+        var final: Bool { self == .rejected || self == .settled }
+    }
     let admission: Admission
     let status: Status
 }
@@ -34,6 +42,10 @@ struct Receipt: Codable, Equatable {
 struct Submission: Encodable {
     let admission: Admission
     let text: String
+
+    static func permits(_ text: String) -> Bool {
+        text.utf16.count <= 32_000 && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
 }
 
 struct ReadRequest: Encodable {
@@ -58,10 +70,14 @@ struct ReplayPage {
     // worker is authority for this reader to submit. Legacy pages are read-only.
     var maySubmit = false
     var busy = false
+    // The host must cover all revocations through head, not just this slice.
+    // Without such evidence visibility waits for the entire advertised head.
+    var latestErasure: Int? = nil
+    var rejectedText: String? = nil
 }
 
 struct Change: Equatable {
-    enum Body: Equatable {
+    enum Body: Codable, Equatable {
         case insert(Event.Kind, time: String, text: String, title: String = "", partial: Bool = false)
         case appendAnswer(Int, String)
         case replaceTool(Int, String)
@@ -71,6 +87,24 @@ struct Change: Equatable {
     let sequence: Int
     let identity: UUID
     let body: Body
+
+    // Local, format-versioned equality check, not authentication. Compare
+    // original payload bytes even when the current row was replaced or erased.
+    func fingerprint() throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        return replayDigest(try encoder.encode(body))
+    }
+}
+
+func replayDigest(_ bytes: Data) -> Data {
+    #if os(Linux)
+    var output = [UInt8](repeating: 0, count: 32)
+    _ = bytes.withUnsafeBytes { SHA256($0.bindMemory(to: UInt8.self).baseAddress, bytes.count, &output) }
+    return Data(output)
+    #else
+    return Data(SHA256.hash(data: bytes))
+    #endif
 }
 
 enum ReplicaError: Error, Equatable {
@@ -92,6 +126,7 @@ private struct CachedRow: Codable {
 
 struct Timeline: Codable {
     private var identities: [UUID] = []
+    private var fingerprints: [Data] = []
     private var rows: [CachedRow] = []
     private var anchors: [String: Int] = [:]
     var cursor: Int { identities.count }
@@ -102,7 +137,8 @@ struct Timeline: Codable {
     var valid: Bool {
         let ids = rows.map(\.id)
         let present = Set(ids)
-        return Set(identities).count == cursor && present.count == ids.count
+        return fingerprints.count == cursor && fingerprints.allSatisfy { $0.count == 32 }
+            && Set(identities).count == cursor && present.count == ids.count
             && ids == ids.sorted() && ids.allSatisfy { $0 > 0 && $0 <= cursor }
             && anchors.values.allSatisfy(present.contains)
             && rows.allSatisfy { !$0.partial || $0.kind == .tool || $0.kind == .answer }
@@ -116,23 +152,12 @@ struct Timeline: Codable {
     mutating func apply(_ changes: [Change], through head: Int) throws {
         let before = cursor
         var seen = Set(identities)
-        var applied: [Int: Change.Body] = [:]
         for change in changes {
             guard change.sequence > 0, change.sequence <= head else { throw ReplicaError.invalidHistory }
+            let digest = try change.fingerprint()
             if change.sequence <= cursor {
-                // A repeated UUID alone cannot make changed content safe.
-                // Compare within this page or against the retained insertion.
-                // Never save erased text or old deltas just to compare replay.
-                guard identities[change.sequence - 1] == change.identity else { throw ReplicaError.invalidHistory }
-                if let prior = applied[change.sequence] {
-                    guard prior == change.body else { throw ReplicaError.invalidHistory }
-                } else {
-                    guard let row = rows.first(where: { $0.id == change.sequence }),
-                          change.body == .insert(row.kind, time: row.time, text: row.source,
-                                                 title: row.title, partial: row.partial) else {
-                        throw ReplicaError.invalidHistory
-                    }
-                }
+                guard identities[change.sequence - 1] == change.identity,
+                      fingerprints[change.sequence - 1] == digest else { throw ReplicaError.invalidHistory }
                 continue
             }
             guard change.sequence == cursor + 1, seen.insert(change.identity).inserted else {
@@ -160,7 +185,7 @@ struct Timeline: Codable {
                 let fallback = index > 0 ? rows[index - 1].id : rows.first?.id
                 for (window, anchor) in anchors where anchor == id { anchors[window] = fallback }
             }
-            applied[change.sequence] = change.body
+            fingerprints.append(digest)
             identities.append(change.identity)
         }
         guard cursor == head || cursor > before else { throw ReplicaError.invalidHistory }

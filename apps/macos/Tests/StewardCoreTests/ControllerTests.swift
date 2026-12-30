@@ -92,7 +92,8 @@ final class ControllerTests: XCTestCase {
         try host.finish(a.admission, from: writer)
         assertReplicaError(.blocked, try host.accept(competing, from: writer))
         try catchUp(right) { try host.read($0) }
-        XCTAssertEqual(right.presentation(in: "desk").receipts.first?.status, .unknown)
+        XCTAssertEqual(right.presentation(in: "desk").receipts.first?.status, .rejected)
+        XCTAssertEqual(right.presentation(in: "desk").recoverable, [competing.admission.id])
         XCTAssertEqual(host.calls, 1)
         XCTAssertEqual(host.claims, 1)
     }

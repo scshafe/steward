@@ -3,7 +3,10 @@ import Foundation
 // User-visible, memory-only rehearsal of a development session. The host
 // outlives a replaced reader, NOT the app. No shell or SDK is reachable.
 public struct DevelopmentExercise {
-    public enum Action { case dropNextAck, interrupt, reconnect, reloadReader, toggleHistory, tick }
+    public enum Action {
+        case dropNextAck, rejectNext, interrupt, reconnect, reloadReader, toggleHistory, tick
+        case recover(UUID)
+    }
 
     private final class Checkpoint { var bytes: Data? }
     private let checkpoint: Checkpoint
@@ -18,6 +21,7 @@ public struct DevelopmentExercise {
     private var offlineTicks = 0
     private(set) var view: SessionReplica.Presentation
     public private(set) var dropNextAck = false
+    public private(set) var rejectNext = false
     public private(set) var stopped = false
 
     public var needsTick: Bool { !stopped && (run != nil || offlineTicks > 0 || pendingPage != nil) }
@@ -35,13 +39,21 @@ public struct DevelopmentExercise {
         guard let last = view.receipts.last else { return "No submissions" }
         switch last.status {
         case .unknown: return "Uncertain · do not resend"
+        case .rejected: return "Rejected · not started"
         case .accepted: return "Accepted · running"
         case .settled: return "Completed · sample"
         }
     }
     public var cursor: Int { client.cursor }
     public var provisional: Set<Int> { view.provisional }
-    public var calls: Int { host.calls }
+    public var confirmedRuns: Int { view.receipts.filter { $0.status == .accepted || $0.status == .settled }.count }
+    public var recoverable: UUID? { view.recoverable.first }
+
+    func visibleSource(for event: Event) -> String? {
+        guard !stopped, !hidden, let current = client.presentation(in: "desk").events.first(where: { $0.id == event.id }),
+              current == event, current.source.utf8.elementsEqual(event.source.utf8) else { return nil }
+        return current.source
+    }
     public var historyWithheld: Bool { host.grant == .withheld }
 
     init() throws {
@@ -82,15 +94,22 @@ public struct DevelopmentExercise {
         guard !stopped, view.canSubmit else { return }
         do {
             let submission = try client.handOff(version: view.draft.version)
-            try host.accept(submission, from: writer)
-            run = submission.admission
-            step = 0
+            host.maySubmit = !rejectNext
+            rejectNext = false
+            do {
+                try host.accept(submission, from: writer)
+                run = submission.admission
+                step = 0
+            } catch ReplicaError.blocked {
+                // Only a correlated status read can distinguish denial from loss.
+            }
+            host.maySubmit = true
             if dropNextAck {
                 dropNextAck = false
                 interrupt()
             } else {
                 try readNow()
-                try client.pin(submission.admission.head + 1, in: "desk")
+                if run != nil { try client.pin(submission.admission.head + 1, in: "desk") }
             }
         } catch { stopped = true }
         refresh()
@@ -101,6 +120,10 @@ public struct DevelopmentExercise {
         do {
             switch action {
             case .dropNextAck: dropNextAck.toggle()
+            case .rejectNext: rejectNext.toggle()
+            case .recover(let id):
+                guard view.draft.text.isEmpty, view.recoverable.contains(id) else { return }
+                try client.restoreRejected(id, replacing: view.draft.version)
             case .interrupt: interrupt()
             case .reconnect:
                 guard offline else { return }

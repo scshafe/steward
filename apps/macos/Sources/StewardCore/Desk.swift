@@ -116,8 +116,27 @@ public struct Conversation: Identifiable {
         anchor = event.id
     }
 
+    public func outputStatus(_ event: Event) -> String? {
+        guard let exercise, event.kind == .tool || event.kind == .answer else { return nil }
+        return exercise.provisional.contains(event.id) ? "Provisional" : "Final"
+    }
+
+    // Re-read the live projection on invocation, including delayed menus and
+    // code-block copy buttons. A captured string is not disclosure authority.
+    public func source(for event: Event) -> String? {
+        if let exercise { return exercise.visibleSource(for: event) }
+        return samples.contains(event) ? event.source : nil
+    }
+
+    @discardableResult public mutating func startDraft(from event: Event, reply: Bool = false) -> Bool {
+        guard draft.isEmpty, event.kind != .tool, let text = source(for: event) else { return false }
+        preview = false
+        draft = reply ? "Regarding “\(event.title)”: " : text
+        return true
+    }
+
     @discardableResult public mutating func startDraft(_ text: String) -> Bool {
-        guard draft.isEmpty else { return false }
+        guard exercise == nil, draft.isEmpty else { return false }
         preview = false
         draft = text
         return true

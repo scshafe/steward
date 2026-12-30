@@ -13,4 +13,8 @@ let package = Package(
 
 #if os(macOS)
 package.targets.append(.executableTarget(name: "Steward", dependencies: ["StewardCore"]))
+#elseif os(Linux)
+// Portable CI only. The Mac uses CryptoKit and has no external dependencies.
+package.targets.append(.systemLibrary(name: "CReplayDigest"))
+package.targets[0].dependencies.append("CReplayDigest")
 #endif

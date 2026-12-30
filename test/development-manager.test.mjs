@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { fictionalHandoff, openDevelopmentFixture } from '../fixtures/development-manager.mjs';
+import { fictionalHandoff, frameBytes, openDevelopmentFixture } from '../fixtures/development-manager.mjs';
 
 function scratch(t) {
   const dir = mkdtempSync(join(tmpdir(), 'fake-development-'));
@@ -71,18 +71,72 @@ test('an explicit pre-start refusal survives restart; a different body or receip
   const host = create(dir);
   const client = attach(host);
   const rejected = message(client, 6);
+  rejected.admission.id = 'abcdefab-0000-4000-8000-000000000001';
+  const alias = structuredClone(rejected);
+  alias.admission.id = alias.admission.id.toUpperCase();
   assert.equal(client.submit(rejected).status, 'rejected');
   assert.equal(client.submit(message(client)).status, 'accepted');
   while (host.tick()) { /* advance only the fictional clock */ }
   assert.equal(client.submit(rejected).status, 'rejected', 'head now matches but denial is final');
+  assert.equal(client.submit(alias).status, 'rejected');
+  assert.equal(read(client, 6, alias.admission).rejectedText, rejected.text);
+  assert.throws(() => client.submit({ ...alias, text: 'changed' }), /conflict/);
+  assert.equal(host.tick(), false);
   host.close();
   const next = openDevelopmentFixture(dir);
   const reader = attach(next);
   assert.equal(read(reader, 6, rejected.admission).receipt.status, 'rejected');
   assert.throws(() => read(reader, 6, { ...rejected.admission, draftVersion: 2 }), /Wrong operation/);
   assert.equal(reader.submit(rejected).status, 'rejected');
+  assert.equal(reader.submit(alias).status, 'rejected');
   assert.equal(next.tick(), false);
   next.close();
+});
+
+test('only a boolean v2 composing request can acquire authority; rollback always reads', t => {
+  const host = create(scratch(t));
+  for (const submit of ['false', 'true', 1, 0, null, {}, []]) {
+    for (const version of [1, 2]) assert.throws(() => host.connect({ version, submit }), /capability/);
+  }
+  assert.throws(() => host.connect({ version: 1, submit: true }), /capability/);
+  for (const version of [1, 2]) {
+    const channel = host.connect({ version, submit: false });
+    assert.equal(read(channel, 0).maySubmit, false);
+    assert.throws(() => channel.submit(message(channel)), /Read-only/);
+  }
+  assert.equal(read(attach(host), 0).maySubmit, true);
+  host.close();
+});
+
+test('both protocol versions deliver large Unicode and JSON-escaped events in bounded complete pages', t => {
+  const host = create(scratch(t));
+  const view = attach(host);
+  for (const text of ['🪁'.repeat(16001), '\ud800', '\udc00', 'a'.repeat(32001)]) {
+    assert.throws(() => view.submit({ ...message(view), text }), /Invalid admission/);
+  }
+  const texts = ['風'.repeat(24000), '🪁'.repeat(16000), ...Array(5).fill('A' + '\u0001'.repeat(31999))];
+  for (const [index, text] of texts.entries()) {
+    assert.equal(view.submit({ ...message(view, index * 6), text }).status, 'accepted');
+    while (host.tick()) { /* fixed synthetic clock */ }
+  }
+  const denied = { ...message(view, 0), text: texts.at(-1) };
+  assert.equal(view.submit(denied).status, 'rejected');
+  for (const version of [1, 2]) {
+    const reader = host.connect({ version });
+    const events = [];
+    let pages = 0;
+    while (events.length < texts.length * 6) {
+      const page = reader.read({ id: randomUUID(), stream: view.stream, lookup: denied.admission, after: events.length }, 50);
+      assert(Buffer.byteLength(JSON.stringify(page)) + 1 <= frameBytes);
+      assert.equal(page.rejectedText, denied.text);
+      assert(page.changes.length > 0);
+      for (const event of page.changes) { assert.equal(event.sequence, events.length + 1); events.push(event); }
+      pages++;
+    }
+    assert(pages > 1);
+    assert.deepEqual(events.filter(x => x.body.type === 'owner').map(x => x.body.text), texts);
+  }
+  host.close();
 });
 
 test('real child exit after possible execution leaves the manager inspection-only through repeated starts', t => {
