@@ -67,6 +67,20 @@ export function currentLiveStore(db, path, archived = false) {
   try { return matches(tip, path, marker); } finally { tip.close(); }
 }
 
+// No credentials, filesystem identifiers or transcript data in this report.
+export function localBoundary(db, path) {
+  const mode = hasTable(db, 'terminal_mode') && db.prepare('SELECT mode FROM terminal_mode').get()?.mode;
+  if (mode === 'offline') return { mode, checkpoint: 'not-applicable' };
+  if (mode !== 'live') return { mode: 'unclassified', checkpoint: 'unverified' };
+  try {
+    if (point(db)?.archived) return { mode, checkpoint: 'archive' };
+    if (currentLiveStore(db, path)) return { mode, checkpoint: 'local-match' };
+  } catch {
+    // A broken or inaccessible ledger cannot provide positive evidence.
+  }
+  return { mode, checkpoint: 'unverified' };
+}
+
 export function openStore(path, { readOnly = false, terminalMode } = {}) {
   if (readOnly) return new DatabaseSync(path, { readOnly: true });
   const file = ledger(path);
@@ -155,6 +169,29 @@ export function checkArchive(db, path) {
   if (db.prepare(`SELECT 1 FROM events WHERE status = 'running'
       AND seq IN (SELECT max(seq) FROM events GROUP BY task)`).get()) {
     throw new Error('Recovery hold: unresolved task execution. Keep the archive read-only.');
+  }
+}
+
+// --check is read-only, including when the original primary is missing. Keep
+// a read transaction open on a surviving primary so a cooperating writer
+// cannot change the local checkpoint between the two comparisons.
+export function inspectArchive(archive, path) {
+  if (!lstatSync(path, { throwIfNoEntry: false })) {
+    requireLostPrimary(path);
+    checkArchive(archive, path);
+    return 'Primary missing. Local ledger match only; independent freshness unknown.';
+  }
+  const primary = new DatabaseSync(path, { readOnly: true });
+  try {
+    return transaction(primary, () => {
+      if (!currentLiveStore(primary, path)) {
+        throw new Error('Recovery hold: primary and ledger diverge or cannot be verified. Preserve both.');
+      }
+      checkArchive(archive, path);
+      return 'Archive matches the existing primary and local ledger. Independent freshness unknown.';
+    }, { readOnly: true });
+  } finally {
+    primary.close();
   }
 }
 

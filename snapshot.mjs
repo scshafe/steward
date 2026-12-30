@@ -4,7 +4,7 @@ import { linkSync, mkdirSync, mkdtempSync, rmdirSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { backup, DatabaseSync } from 'node:sqlite';
 import { claimWriter, privateStore } from './src/private-store.mjs';
-import { activateRestore, archiveCopy, checkArchive, requireLostPrimary } from './src/recovery.mjs';
+import { activateRestore, archiveCopy, checkArchive, inspectArchive, requireLostPrimary } from './src/recovery.mjs';
 import { streamId } from './src/store.mjs';
 
 const args = process.argv.slice(2);
@@ -31,8 +31,8 @@ try {
     const original = privateStore(destination, { allowMissingDatabase: true });
     if (mode === '--check') {
       verify(input);
-      checkArchive(input, original);
-      console.log('Archive matches the current ledger. Check only; no restoration or sharing authorized.');
+      console.log(inspectArchive(input, original));
+      console.log('Check only; no restoration or sharing authorized.');
     } else {
       const lock = claimWriter(original);
       if (!lock) throw new Error('Close the active writer before recovery.');

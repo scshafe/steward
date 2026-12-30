@@ -79,6 +79,9 @@ Reopen with the same mode and directory to resume. Live mode keeps a separate
 checkpoint at `"$STORE.recovery"`; never copy, delete or roll it back with the
 store. Earlier live stores without a checkpoint and live archives are for
 local inspection only (`--view`).
+Before resuming, `node chat.mjs "$STORE" --privacy` shows the mode, local
+checkpoint, eligible counts, unanswered numbers and last receipt without
+printing conversation text. A local match cannot rule out host rollback.
 `Ctrl-C` requests cancellation; EOF lets submitted lines finish. After a stop,
 `node chat.mjs "$STORE" --status` reports the latest local outcome without
 printing text or contacting Pi. Use `node chat.mjs "$STORE" --sharing N` to

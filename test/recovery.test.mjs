@@ -83,6 +83,53 @@ test('archives are inspection only; correction, forgetting and erasure invalidat
   assert.doesNotMatch(p.chat(['/search violet', '/memory', 'A fresh question']), /violet|Revised sail/);
 });
 
+test('profile-free privacy overview shows local exposure and holds without text or authority', async t => {
+  const p = pilot(t);
+  const chat = p.open();
+  await chat.send('private-id', 'Fictional cactus', () => 'Private reply');
+  chat.remember('fact', 1, 'Private fact');
+  chat.remember('inference', 2, 'Private guess');
+  chat.delegate('private-task', 'orchard', 'Private task brief');
+  const worker = new Journal(p.path);
+  worker.claim('private-task', 'brain', true);
+  worker.close();
+  void chat.send('orphan', 'Private question', () => new Promise(() => {}));
+  chat.remember('fact', 3, 'Unshared');
+  chat.close();
+  const inspect = (dir = p.dir) => JSON.parse(p.inspect(dir, '--privacy'));
+  const live = inspect();
+  assert.deepEqual(live, {
+    mode: 'live', checkpoint: 'local-match', independentFreshness: 'unverified',
+    eligibleTurns: 1, eligibleMemories: 2, unanswered: [3], runningTasks: 1,
+    last: { ownerSeq: 3, replySeq: null, outcome: 'unanswered' },
+  });
+  assert.ok(p.chat(['/privacy']).includes(JSON.stringify(live)));
+  const excluded = { ...live, checkpoint: 'archive', eligibleTurns: 0, eligibleMemories: 0 };
+  assert.deepEqual(inspect(p.save('archive')), excluded);
+  rmSync(p.ledger);
+  assert.deepEqual(inspect(), { ...excluded, checkpoint: 'unverified' });
+  assert.equal(existsSync(p.ledger), false);
+});
+
+test('archive check refuses a reverted matching ledger when a newer primary survives', t => {
+  const p = pilot(t);
+  p.chat(['The sail is violet.']);
+  const archive = p.save('prior');
+  const prior = join(p.root, 'prior-ledger');
+  copyFileSync(p.ledger, prior);
+  assert.match(p.check(archive), /existing primary and local ledger/);
+  p.chat(['/erase 1']);
+  copyFileSync(prior, p.ledger);
+  const divergence = p.check(archive, 1);
+  assert.match(divergence, /Recovery hold: primary and ledger diverge/);
+  assert.doesNotMatch(divergence, /violet|Archive matches/);
+  p.blocked(p.dir);
+  assert.equal(JSON.parse(p.inspect(p.dir, '--status')).outcome, 'erased');
+  p.lose();
+  assert.match(p.check(archive), /Primary missing.*Local ledger match only.*freshness unknown/);
+  assert.equal(existsSync(p.path), false);
+});
+
 test('explicit exact restore consumes the checkpoint, keeps local sources and never sends old context', async t => {
   const p = pilot(t);
   let chat = p.open();
