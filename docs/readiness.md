@@ -22,7 +22,9 @@ See the [operator guide](terminal.md) for the commands.
   effort; no tools or automatic fallback. Simulate auth failure, quota,
   permission denial, process loss and cancellation without paying to test limits.
 - [x] **Desktop:** one local writer and a SQLite read-only companion can see
-  committed changes, unanswered inputs and the same pending decision.
+  committed changes, unanswered inputs and the same pending decision. Resume
+  from a bookmark across pages of edits and deletions. Reject a bookmark from
+  the wrong store or the source of a restored copy.
 - [x] **Backup and rollback:** verify a snapshot, open a restored copy, and
   preserve search, memory and decisions. Quitting does not affect other systems.
 - [ ] **Owner privacy check:** trusted account, protected local storage,

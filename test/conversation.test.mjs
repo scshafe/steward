@@ -242,6 +242,49 @@ test('a pre-existing journal and a multi-page backlog can be followed without ga
   assert.equal(chat.sync().filter(c => c.event).length, 1);
 });
 
+test('reconnect positions survive compaction, coalesced edits and a restart between pages', async t => {
+  const db = fixture(t);
+  const chat = db.chat();
+  await chat.send('garden', 'The garden is blue.', ok);
+  chat.remember('fact', 1, 'Blue flowers');
+  const opening = chat.resume();
+  assert.equal(opening.cursor, 3);
+  assert.ok(opening.bookmark);
+  chat.correct(1, 'fact', 1, 'Blue leaves');
+  chat.correct(1, 'fact', 1, 'Blue fence');
+  for (let i = 0; i < 51; i++) await chat.send(`n${i}`, `Page item ${i}`, ok);
+  const first = db.chat({ readOnly: true }).syncPage(opening.bookmark);
+  assert.equal(first.more, true);
+  assert.equal(first.changes.length, 100);
+  assert.equal(first.changes[0].memory.text, 'Blue fence');
+  assert.equal(first.cursor, first.changes.at(-1).cursor);
+  assert.doesNotMatch(JSON.stringify(first), /Blue leaves|Blue flowers/);
+  db.restart();
+
+  // Edits may replace the very row that supplied the saved cursor. A client
+  // must still get the deletion, without advancing past the unread page.
+  const writer = db.chat();
+  writer.erase(first.changes.at(-1).message.seq);
+  writer.erase(1);
+  writer.delegate('later', 'garden', 'Check the fence');
+  const reader = db.chat({ readOnly: true });
+  const second = reader.syncPage(first.bookmark);
+  assert.equal(second.more, false);
+  assert.deepEqual(second.changes, reader.sync(first.cursor));
+  assert.equal(second.changes[0].cursor, first.cursor + 2);
+  assert.ok(second.changes.some(c => c.message?.seq === first.changes.at(-1).message.seq && c.message.text === null));
+  assert.deepEqual(second.changes.find(c => c.memory).memory, { id: 1, deleted: true });
+  assert.equal(second.changes.at(-1).event.task, 'later');
+  assert.equal(second.bookmark, reader.resume().bookmark);
+  assert.deepEqual(reader.syncPage(second.bookmark).changes, []);
+  assert.deepEqual(reader.syncPage(first.bookmark), second);
+  assert.throws(() => reader.syncPage('3'), /bookmark/);
+  const stream = second.bookmark.split(':')[0];
+  for (const offset of ['-1', '01', '1.5', '1:2', '1e2', '9007199254740992', second.cursor + 1]) {
+    assert.throws(() => reader.syncPage(`${stream}:${offset}`), /bookmark/);
+  }
+});
+
 test('explicit recovery closes only an unanswered input and fences a late responder', async t => {
   const db = fixture(t);
   const a = db.chat();

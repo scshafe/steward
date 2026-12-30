@@ -5,6 +5,7 @@ import { chmodSync, existsSync, linkSync, mkdtempSync, rmSync, statSync, symlink
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
+import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { Conversation } from '../src/conversation.mjs';
 import { Journal } from '../src/journal.mjs';
@@ -138,8 +139,10 @@ test('snapshot and restore preserve the ledger, indexes and terminal mode withou
   journal.finish(journal.claim('one', 'implementer', true), 'Propose a flag');
   const review = journal.finish(journal.claim('one', 'reviewer', true), 'Colors checked', 'pass');
   journal.close();
+  const bookmark = run(['--view'], []).stdout.match(/Bookmark: (\S+)/)[1];
   const snapshot = copy(dir, save);
   assert.equal(snapshot.status, 0, snapshot.stderr);
+  assert.equal(run(['--view', bookmark], []).status, 0);
   assert.equal(statSync(save).mode & 0o077, 0);
   assert.equal(statSync(join(save, 'conversation.sqlite')).mode & 0o077, 0);
   assert.equal(run(live, ['/erase 1']).status, 0);
@@ -151,6 +154,14 @@ test('snapshot and restore preserve the ledger, indexes and terminal mode withou
   assert.throws(() => new Conversation(path, { terminalMode: 'offline' }), /mode is live/);
   const chat = new Conversation(path, { readOnly: true });
   assert.equal(chat.receipt().outcome, 'answered');
+  assert.notEqual(chat.resume().bookmark, bookmark);
+  assert.throws(() => chat.syncPage(bookmark), /bookmark/);
+  const wrong = spawnSync(process.execPath, ['chat.mjs', restore, '--view', bookmark], {
+    env: {}, encoding: 'utf8', input: '/history\n/quit\n',
+  });
+  assert.equal(wrong.status, 1);
+  assert.match(wrong.stderr, /bookmark/);
+  assert.doesNotMatch(wrong.stdout + wrong.stderr, /ship|flag|Colors checked|Review pending|\.mjs:/);
   assert.equal(chat.search('ship').length, 1);
   assert.equal(chat.memories('red')[0].source, 1);
   assert.deepEqual(chat.tasks(), [review]);
@@ -171,6 +182,66 @@ test('a database without owner tables cannot be published as a verified snapshot
   assert.notEqual(result.status, 0);
   assert.equal(existsSync(save), false);
   assert.equal(existsSync(path), true);
+});
+
+test('older stores are still viewable but cannot silently adopt a bookmark', t => {
+  const { path, run } = pilot(t);
+  assert.equal(run([], ['Original store']).status, 0);
+  const old = run(['--view'], []).stdout.match(/Bookmark: (\S+)/)[1];
+  const db = new DatabaseSync(path);
+  db.exec('DROP TABLE sync_stream');
+  db.close();
+  const unmarked = run(['--view'], []);
+  assert.equal(unmarked.status, 0);
+  assert.match(unmarked.stdout, /Original store/);
+  assert.doesNotMatch(unmarked.stdout, /Bookmark:/);
+  assert.equal(run(['--view', old], []).status, 1);
+  const reader = new Conversation(path, { readOnly: true });
+  assert.equal(reader.resume().bookmark, null);
+  reader.close();
+  assert.equal(run([], []).status, 0);
+  const current = run(['--view'], []).stdout.match(/Bookmark: (\S+)/)[1];
+  assert.notEqual(current, old);
+  assert.equal(run(['--view', old], []).status, 1);
+});
+
+test('a disconnected viewer catches up across pages and continues following without a profile', async t => {
+  const { dir, path, run } = pilot(t);
+  const start = run([], ['The garden is blue.', '/remember fact 1 Blue flowers', '/remember inference 2 Sunny']);
+  assert.equal(start.status, 0);
+  const mark = run(['--view'], []).stdout.match(/Bookmark: (\S+)/)[1];
+  const gap = run([], ['/correct 1 fact 1 Blue fence', '/forget 2',
+    ...Array.from({ length: 51 }, (_, i) => `Missed entry ${i}.`)]);
+  assert.equal(gap.status, 0, gap.stderr);
+  const db = new Conversation(path, { readOnly: true });
+  t.after(() => db.close());
+  const head = db.resume().cursor;
+  const reader = spawn(process.execPath, ['chat.mjs', dir, '--view', mark], { env: {}, timeout: 10000 });
+  const exit = once(reader, 'close');
+  const seen = [];
+  let last;
+  for await (const line of createInterface({ input: reader.stdout })) {
+    seen.push(line);
+    if (line === `Cursor: ${head}`) {
+      assert.equal(run([], ['/delegate check garden Inspect the fence']).status, 0);
+    } else if (line.startsWith('Bookmark: ') && line.endsWith(`:${head + 1}`)) {
+      last = line.slice('Bookmark: '.length);
+      reader.stdin.end('/quit\n');
+    }
+  }
+  assert.equal((await exit)[0], 0);
+  const output = seen.join('\n');
+  assert.match(output, /Blue fence/);
+  assert.match(output, /memory 2 \[forgotten\]/);
+  assert.match(output, /Catching up/);
+  assert.match(output, /Inspect the fence/);
+  assert.doesNotMatch(output, /The garden is blue|Blue flowers|Sunny|thinking/);
+  assert.deepEqual(seen.filter(line => line.includes('owner: Missed entry')).map(line => line.split(': ')[1]),
+    Array.from({ length: 51 }, (_, i) => `Missed entry ${i}.`));
+  assert.equal(last, db.resume().bookmark);
+  const again = run(['--view', last], []);
+  assert.equal(again.status, 0, again.stderr);
+  assert.doesNotMatch(again.stdout, /Missed entry|Inspect the fence|Blue fence/);
 });
 
 test('a second process follows the live store without a Pi profile, writes or duplicate turns', async t => {

@@ -146,11 +146,11 @@ async function handle(chat, line, respond) {
 }
 
 const [dir, mode, argument, confirmation] = process.argv.slice(2);
-const view = mode === '--view' && process.argv.length === 4;
+const view = mode === '--view' && process.argv.length <= 5;
 const status = mode === '--status' && process.argv.length <= 5;
 if (!dir || dir.startsWith('-') || (!view && !status && process.argv.length !== 3 &&
     (process.argv.length !== 6 || mode !== '--live' || confirmation !== liveFlag))) {
-  throw new Error(`Usage: node chat.mjs <private-directory> [--view | --status [owner-number] | --live /absolute/path/to/pi-sdk/dist/index.js ${liveFlag}]`);
+  throw new Error(`Usage: node chat.mjs <private-directory> [--view [bookmark] | --status [owner-number] | --live /absolute/path/to/pi-sdk/dist/index.js ${liveFlag}]`);
 }
 const pi = mode === '--live' ? piChat(argument, confirmation) : null;
 process.umask(0o077);
@@ -169,8 +169,23 @@ async function runTerminal() {
   const label = view ? 'read-only viewer · no model'
     : pi ? 'live ChatGPT · Astra 6.3 Max · chat only' : 'local preview · no model or dispatch';
   console.log(`Steward · ${label} · /help for commands`);
-  const opening = chat.resume();
-  displayResume(opening);
+  // A reconnect starts at the supplied bookmark, not at today's previews.
+  // Never emit previews from a different store before validating the mark.
+  let opening;
+  if (view && argument !== undefined) {
+    try {
+      opening = chat.syncPage(argument);
+    } catch (error) {
+      if (!(error instanceof RangeError)) throw error;
+      console.error(error.message);
+      process.exitCode = 1;
+      return;
+    }
+    displayChanges(opening.changes);
+  } else {
+    opening = chat.resume();
+    displayResume(opening);
+  }
   const input = createInterface({ input: process.stdin, output: process.stdout, prompt: view ? 'view> ' : 'you> ' });
   const controller = new AbortController();
   // EOF can close readline while a model turn is pending. Finish accepted
@@ -191,20 +206,26 @@ async function runTerminal() {
   process.once('SIGINT', interrupt);
   process.once('SIGTERM', interrupt);
   if (view) {
-    let cursor = opening.cursor;
-    show(`Following after cursor ${cursor}.`);
+    let after;
+    function advance(page) {
+      after = page.bookmark ?? page.cursor;
+      if (page.bookmark) show(`Bookmark: ${page.bookmark}`);
+      if (page.more) show('Catching up…');
+    }
+    show(`Following after cursor ${opening.cursor}.`);
+    advance(opening);
     follow = setInterval(() => {
       // Avoid overwriting a partially typed command or its wrapped lines.
       if (input.line) return;
       try {
-        const changes = chat.sync(cursor);
-        if (!changes.length) return;
+        const page = chat.syncPage(after);
+        if (!page.changes.length) return;
         if (input.terminal) {
           clearLine(process.stdout, 0);
           cursorTo(process.stdout, 0);
         }
-        displayChanges(changes);
-        cursor = changes.at(-1).cursor;
+        displayChanges(page.changes);
+        advance(page);
         prompt();
       } catch {
         show('Unable to follow this store. Reopen the viewer.');

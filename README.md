@@ -32,8 +32,9 @@ What should we check before Fridays?
 ```
 
 Run the same command again, or follow from a second, read-only terminal with
-`node chat.mjs ~/steward-sandbox --view`. Try `/turn 1`, `/search Fridays`,
-`/memory`, `/task order-1` and `/context`. Resending
+`node chat.mjs ~/steward-sandbox --view`. To [catch up after a disconnect](docs/terminal.md#companion-and-recovery),
+append the last bookmark displayed by the viewer. Try `/turn 1`,
+`/search Fridays`, `/memory`, `/task order-1` and `/context`. Resending
 `/send` or `/delegate` with the original ID and text won't create another
 turn or task. `/changes N` resumes after cursor N. `/history N` reads messages
 after message N. Both return up to 100 items. `/help` lists the commands.

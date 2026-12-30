@@ -41,6 +41,15 @@ Don't give the database to a project, runtime or remote device.
   message sequence, memory ID or event sequence and save the last cursor.
   Updates supersede earlier versions; cursors may have gaps. Apply message
   tombstones (`text: null`) and memory deletions (`deleted: true`) by ID.
+- For reconnects, `syncPage(bookmark)` reads a page and its `more` indicator
+  in one transaction. Save the **returned** bookmark only after applying the
+  page. It names the last delivered cursor, not the head of the backlog.
+  Unlike a bare cursor, it identifies the update stream. Each verified snapshot
+  gets a new stream so an old position cannot silently skip changes on a
+  restored branch. A bookmark is not authentication or a device credential.
+  The terminal uses `resume()` for a fresh preview, or `--view BOOKMARK` to
+  catch up before following. Neither path stores per-device state on disk.
+- The task inbox always uses journal evidence, not transcript text.
   `/tasks` is the latest event per task; only `decision` needs a choice.
   `/task ID` shows the evidence. `/decide ID review-seq accept|decline` names
   the journal event, **not** a sync cursor or transcript sequence.
