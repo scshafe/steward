@@ -83,6 +83,7 @@ composition, individual lines are still independent messages or commands.
 | --- | --- |
 | Review the last exchanges and open decisions | `/recent` shows six message previews, unanswered inputs and outstanding reviews. |
 | Inspect a citation | `/turn 12` displays the full exchange, using either side's message number. |
+| Check future context eligibility | `/sharing 12` checks either side of a turn and lists the IDs of memories currently citing it. Without a number, check the latest owner input. |
 | Search beyond compaction | `/search paper lantern`, then `/search-before 120 paper lantern` for older hits. `/history 120` reads forward. |
 | Inspect working context | `/context` shows recent excerpts, the tail, memory previews and task status. Question-specific matches are selected at send time. |
 | Keep a fact | `/remember fact 1 Prefer morning updates` cites owner message 1. Use `inference` for an interpretation, including one based on an assistant reply. |
@@ -98,13 +99,22 @@ journal only; they cannot assign a real agent or deploy anything.
 ## Companion and recovery
 
 In a second terminal on the same machine, as the same user, from the same
-checkout, use the same `STORE`. Neither command below requires a Pi profile:
+checkout, use the same `STORE`. These commands do not need a Pi profile:
 
 ```sh
 STORE="$HOME/.local/share/steward/owner"
 node chat.mjs "$STORE" --status
+node chat.mjs "$STORE" --sharing
 node chat.mjs "$STORE" --view
 ```
+
+`--sharing [message-number]` reports the current decision and cited memory IDs
+without printing message or memory text. `eligible: true` permits possible use
+in future reference data; it does not guarantee selection. `offline` and
+`no-grant` exclude completed turns (including older transcripts without grants).
+Pending, stopped and erased turns show their local outcome. Check again after a
+reply, correction, deletion or restore. This is not a delivery log: even an
+excluded input may already have reached a provider during its original request.
 
 The viewer follows committed updates while idle. It can search and read, not
 send, approve or edit. It is not a permission boundary against another program

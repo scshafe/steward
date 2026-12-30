@@ -78,8 +78,9 @@ stay out of later requests. Use one writer, a new store and non-sensitive data.
 Reopen with the same mode and directory to resume.
 `Ctrl-C` requests cancellation; EOF lets submitted lines finish. After a stop,
 `node chat.mjs "$STORE" --status` reports the latest local outcome without
-printing text or contacting Pi. Inspect `/turn N` before considering any new
-request. `/resolve N` marks an abandoned input uncertain without resending it.
+printing text or contacting Pi. Use `node chat.mjs "$STORE" --sharing N` to
+check future context eligibility and linked memory IDs. Neither check proves
+provider delivery. Inspect `/turn N` before considering any new request. `/resolve N` marks an abandoned input uncertain without resending it.
 There is no fallback. See [backup and recovery](docs/terminal.md#backup-and-drill).
 
 ## Run the delegation demo and tests

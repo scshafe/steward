@@ -35,6 +35,8 @@ See the [operator guide](terminal.md) for the commands.
   correction, forgetting, source erasure, phrase search and relevant recall.
 - [x] **Context:** force multiple compactions, reopen the database in a fresh
   runtime, retrieve material outside the visible ranges and inspect sources.
+  Check the current provider eligibility of a turn and its cited memory IDs
+  using `--sharing` without a model profile or disclosing the text.
 - [x] **Model and limits:** pin subscription provider, physical model and Max
   effort; no tools or automatic fallback. Simulate auth failure, quota,
   permission denial, process loss and cancellation without paying to test limits.
