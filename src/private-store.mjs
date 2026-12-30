@@ -1,4 +1,4 @@
-import { lstatSync, mkdirSync } from 'node:fs';
+import { closeSync, lstatSync, mkdirSync, openSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
@@ -29,7 +29,13 @@ function privateFile(path) {
 // the reservation without blocking reads or transactions on the real store.
 export function claimWriter(path) {
   const sidecar = `${path}.writer`;
-  privateFile(sidecar);
+  // Don't rely on the caller's umask or change an existing lock. If another
+  // writer wins the create race, validate its file before opening SQLite.
+  if (!privateFile(sidecar)) {
+    try { closeSync(openSync(sidecar, 'wx', 0o600)); } catch (error) {
+      if (error.code !== 'EEXIST' || !privateFile(sidecar)) throw error;
+    }
+  }
   const lock = new DatabaseSync(sidecar);
   try {
     lock.exec('PRAGMA busy_timeout = 0; BEGIN IMMEDIATE');

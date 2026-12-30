@@ -96,7 +96,10 @@ test('explicit exact restore consumes the checkpoint, keeps local sources and ne
   chat.close();
   const archive = p.save('current');
   p.check(archive);
-  const lock = claimWriter(p.path);
+  // The writer lock must be private even when called outside the terminal.
+  const priorMask = process.umask(0o022);
+  let lock;
+  try { lock = claimWriter(p.path); } finally { process.umask(priorMask); }
   try { assert.match(p.restore(archive, 1), /active writer/); } finally { lock.close(); }
   p.lose();
   p.check(archive);
