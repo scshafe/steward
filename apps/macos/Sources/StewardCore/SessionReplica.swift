@@ -25,7 +25,7 @@ final class SessionReplica {
         let stream: SessionStream
         var epoch = 0
         var advertisedHead = 0
-        var latestErasure = 0
+        var requiresResync = false
         var timeline = Timeline()
         var draft = Draft(version: 0, text: "")
         var receipts: [Receipt] = []
@@ -37,9 +37,8 @@ final class SessionReplica {
         var lookup: Admission? { pending?.admission ?? (handoffDigest != nil ? receipts.last?.admission : nil) }
 
         var valid: Bool {
-            guard format == 2, epoch >= 0, advertisedHead >= timeline.cursor, timeline.valid,
-                  latestErasure <= advertisedHead,
-                  latestErasure > timeline.cursor || latestErasure == timeline.lastErasure,
+            guard format == 3, epoch >= 0, advertisedHead >= timeline.cursor, timeline.valid,
+                  timeline.latestErasure <= advertisedHead,
                   epoch > 0 || (advertisedHead == 0 && receipts.isEmpty),
                   receipts.dropLast().allSatisfy({ $0.status.final }) else { return false }
             if let handoffDigest {
@@ -81,8 +80,9 @@ final class SessionReplica {
             }
             guard decoded.stream == stream else { throw ReplicaError.wrongStream }
             image = decoded
+            if decoded.requiresResync { fault = .resyncRequired }
         } else {
-            image = Image(format: 2, stream: stream)
+            image = Image(format: 3, stream: stream)
         }
         // An old file cannot confer disclosure, a connection or writer rights.
     }
@@ -97,11 +97,11 @@ final class SessionReplica {
             && image.handoffDigest == nil && Submission.permits(draft.text)
     }
 
-    func presentation(in window: String) -> Presentation {
+    func presentation(in window: String, origin: Event.Origin? = nil) -> Presentation {
         Presentation(connection: connection, attention: fault != nil || image.pending?.status == .unknown
                      || (connection == .connected && (!writerReady || !visible)),
                      historyVisible: visible, behind: cursor < image.advertisedHead,
-                     events: visible ? image.timeline.events : [],
+                     events: visible ? image.timeline.events(for: origin) : [],
                      provisional: visible ? image.timeline.provisional : [],
                      anchor: visible ? image.timeline.anchor(in: window) : nil,
                      draft: draft, receipts: image.receipts,
@@ -199,23 +199,15 @@ final class SessionReplica {
             }
             if boundary == nil || page.epoch != image.epoch { boundary = page.head }
             try commit { next in
-                if let floor = page.latestErasure {
-                    guard floor >= next.latestErasure, floor <= page.head else { throw ReplicaError.invalidHistory }
-                    next.latestErasure = floor
-                }
+                try next.timeline.observeErasure(page.latestErasure, through: page.head)
                 if page.grant == .withheld {
                     // Status-only reads can settle a receipt, never import text
                     // or advance the history cursor to an unseen high-water mark.
                     guard page.changes.isEmpty, page.rejectedText == nil else { throw ReplicaError.invalidHistory }
                 } else {
                     try next.timeline.apply(page.changes, through: page.head)
-                    if page.latestErasure == nil {
-                        next.latestErasure = max(next.latestErasure, next.timeline.lastErasure)
-                    }
                 }
-                guard next.latestErasure > next.timeline.cursor || next.latestErasure == next.timeline.lastErasure else {
-                    throw ReplicaError.invalidHistory
-                }
+                try next.timeline.verifyErasure(page.latestErasure)
                 try Self.applyReceipt(page, requested: read.lookup, to: &next)
                 next.epoch = page.epoch
                 next.advertisedHead = page.head
@@ -224,12 +216,18 @@ final class SessionReplica {
             grant = .withheld
             writerReady = false
             fault = error as? ReplicaError ?? .checkpoint
+            if fault == .resyncRequired {
+                // Never evict a promise to fit the budget. Retain the previous
+                // cursor and block further reads even after a reader restart.
+                try commit { $0.requiresResync = true }
+            }
             throw error
         }
         // Freeze the initial catch-up target. Tail publication cannot move it,
         // but a newer removal must be applied before disclosing any old rows.
         let behind = page.grant != .withheld && cursor < page.head
-        let ready = !behind || (cursor >= (boundary ?? page.head) && cursor >= (page.latestErasure ?? page.head))
+        let ready = !behind || (!image.timeline.removalsPending && cursor >= (boundary ?? page.head)
+                              && page.latestErasure != nil)
         connection = ready ? .connected : .reconnecting
         grant = ready ? page.grant : .withheld
         writerReady = page.writerReady

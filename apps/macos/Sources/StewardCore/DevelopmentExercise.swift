@@ -10,10 +10,12 @@ public struct DevelopmentExercise {
 
     private final class Checkpoint {
         var bytes: Data?
-        private var owner = UUID()
+        private(set) var owner: UUID?
+        var turn = UUID()
 
-        func open(_ stream: SessionStream) throws -> SessionReplica {
-            let lease = UUID()
+        // Serialized compare-and-replace. Only initialization may present nil.
+        func open(_ stream: SessionStream, replacing expected: UUID?, with lease: UUID) throws -> SessionReplica {
+            guard owner == expected else { throw ReplicaError.staleCallback }
             let replica = try SessionReplica(stream: stream, restoring: bytes) { [self] data in
                 guard owner == lease else { throw ReplicaError.checkpoint }
                 bytes = data
@@ -23,6 +25,9 @@ public struct DevelopmentExercise {
         }
     }
     private let checkpoint: Checkpoint
+    private var lease: UUID
+    private var turn: UUID
+    private var disclosure = UUID()
     private let host: FictionalHost
     private let writer: FictionalHost.Writer
     private var client: SessionReplica
@@ -37,9 +42,12 @@ public struct DevelopmentExercise {
     public private(set) var rejectNext = false
     public private(set) var stopped = false
 
-    public var needsTick: Bool { !stopped && (run != nil || offlineTicks > 0 || pendingPage != nil) }
+    var isCurrent: Bool { checkpoint.owner == lease && checkpoint.turn == turn }
+    func matches(_ other: Self) -> Bool { isCurrent && other.isCurrent && checkpoint === other.checkpoint }
+    private var origin: Event.Origin { Event.Origin(stream: host.stream, reader: lease, disclosure: disclosure) }
+    public var needsTick: Bool { isCurrent && !stopped && (run != nil || offlineTicks > 0 || pendingPage != nil) }
     public var offline: Bool { view.connection == .offline }
-    public var hidden: Bool { !view.historyVisible }
+    public var hidden: Bool { !isCurrent || !view.historyVisible }
     public var status: String {
         if stopped { return "Attention required · rehearsal paused" }
         switch view.connection {
@@ -65,7 +73,8 @@ public struct DevelopmentExercise {
     public var recoverable: UUID? { view.recoverable.first }
 
     func visibleSource(for event: Event) -> String? {
-        guard !stopped, !hidden, let current = client.presentation(in: "desk").events.first(where: { $0.id == event.id }),
+        guard !stopped, !hidden, event.access?.origin == origin,
+              let current = view.events.first(where: { $0.id == event.id }),
               current == event, current.source.utf8.elementsEqual(event.source.utf8) else { return nil }
         return current.source
     }
@@ -83,18 +92,21 @@ public struct DevelopmentExercise {
 
         Input is literal. No model, command, file or network access. Quitting clears this lab.
         """))
-        let client = try checkpoint.open(host.stream)
+        let lease = UUID()
+        let client = try checkpoint.open(host.stream, replacing: nil, with: lease)
+        self.lease = lease
+        self.turn = checkpoint.turn
         self.host = host
         self.writer = writer
         self.checkpoint = checkpoint
         self.client = client
         view = client.presentation(in: "desk")
         try readNow()
-        view = client.presentation(in: "desk")
+        refresh()
     }
 
     mutating func edit(_ text: String) {
-        guard !stopped, !text.utf8.elementsEqual(view.draft.text.utf8) else { return }
+        guard isCurrent, !stopped, !text.utf8.elementsEqual(view.draft.text.utf8) else { return }
         do { try client.edit(text, replacing: view.draft.version) } catch { stopped = true }
         refresh()
     }
@@ -106,7 +118,7 @@ public struct DevelopmentExercise {
     }
 
     mutating func submit() {
-        guard !stopped, view.canSubmit else { return }
+        guard isCurrent, !stopped, view.canSubmit else { return }
         do {
             let submission = try client.handOff(version: view.draft.version)
             host.maySubmit = !rejectNext
@@ -131,7 +143,7 @@ public struct DevelopmentExercise {
     }
 
     mutating func apply(_ action: Action) {
-        guard !stopped else { return }
+        guard isCurrent, !stopped else { return }
         do {
             switch action {
             case .dropNextAck: dropNextAck.toggle()
@@ -146,11 +158,15 @@ public struct DevelopmentExercise {
                 pendingPage = try client.requestRead()
             case .reloadReader:
                 guard checkpoint.bytes != nil else { throw ReplicaError.checkpoint }
+                let next = UUID()
+                let replacement = try checkpoint.open(host.stream, replacing: lease, with: next)
                 client.expireHistoryAccess()
                 client.disconnect()
-                client = try checkpoint.open(host.stream)
+                lease = next
+                client = replacement
                 pendingPage = offlineTicks == 0 ? try client.requestRead() : nil
             case .toggleHistory:
+                disclosure = UUID()
                 host.grant = historyWithheld ? .allowOffline : .withheld
                 client.expireHistoryAccess()
                 pendingPage = offlineTicks == 0 ? try client.requestRead() : nil
@@ -172,6 +188,7 @@ public struct DevelopmentExercise {
     }
 
     private mutating func interrupt() {
+        disclosure = UUID()
         client.disconnect()
         pendingPage = nil
         offlineTicks = 8
@@ -181,7 +198,12 @@ public struct DevelopmentExercise {
         if let request = try client.requestRead() { pendingPage = try client.receive(host.read(request)) }
     }
 
-    private mutating func refresh() { view = client.presentation(in: "desk") }
+    private mutating func refresh() {
+        turn = UUID()
+        checkpoint.turn = turn
+        view = client.presentation(in: "desk", origin: origin)
+        if !view.historyVisible { disclosure = UUID() }
+    }
 
     private mutating func advance(_ entry: Admission) throws {
         let final = "**Sample complete.** The fictional check passed. No project files changed."

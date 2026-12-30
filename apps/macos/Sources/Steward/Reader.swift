@@ -99,17 +99,17 @@ private struct LabBar: View {
                 Spacer()
                 Menu("Simulate") {
                     Button(exercise.offline ? "Reconnect now" : "Lose connection for 8 seconds") {
-                        session.simulate(exercise.offline ? .reconnect : .interrupt)
+                        session.simulate(exercise.offline ? .reconnect : .interrupt, from: exercise)
                     }
                     Button(exercise.dropNextAck ? "Keep next acknowledgement" : "Drop next acknowledgement") {
-                        session.simulate(.dropNextAck)
+                        session.simulate(.dropNextAck, from: exercise)
                     }
                     Button(exercise.rejectNext ? "Allow next admission" : "Reject next admission") {
-                        session.simulate(.rejectNext)
+                        session.simulate(.rejectNext, from: exercise)
                     }
-                    Button("Reload reader from memory") { session.simulate(.reloadReader) }
+                    Button("Reload reader from memory") { session.simulate(.reloadReader, from: exercise) }
                     Button(exercise.historyWithheld ? "Restore sample history access" : "Withhold history") {
-                        session.simulate(.toggleHistory)
+                        session.simulate(.toggleHistory, from: exercise)
                     }
                 }.fixedSize().disabled(exercise.stopped)
             }
@@ -121,7 +121,7 @@ private struct LabBar: View {
             if exercise.dropNextAck { Text("Next acknowledgement will be lost").font(.caption.bold()) }
             if exercise.rejectNext { Text("Next submission will be refused").font(.caption.bold()) }
             if let id = exercise.recoverable {
-                Button("Restore rejected text as a new draft") { session.simulate(.recover(id)) }
+                Button("Restore rejected text as a new draft") { session.simulate(.recover(id), from: exercise) }
                     .disabled(!session.draft.isEmpty).controlSize(.small)
             }
         }.padding(.horizontal, 16).padding(.vertical, 10)
@@ -135,10 +135,16 @@ private struct Composer: View {
     @State private var info = false
 
     var body: some View {
+        let editor = session
         VStack(spacing: 8) {
             if session.preview {
+                let blocks = Block.parse(editor.draft)
                 ScrollView {
-                    MarkdownBody(blocks: Block.parse(session.draft), size: style.size, canCopy: { true })
+                    MarkdownBody(blocks: blocks, size: style.size, copyCode: { index in
+                        guard session.acceptsEditor(editor), blocks.indices.contains(index),
+                              case let .code(_, text) = blocks[index] else { return nil }
+                        return text
+                    })
                         .frame(maxWidth: .infinity, alignment: .leading).padding(6)
                 }.frame(height: 108)
             } else {
@@ -175,6 +181,7 @@ private struct Composer: View {
                     focus.wrappedValue = !session.preview
                 }.buttonStyle(.plain).disabled(session.draft.isEmpty)
                 Button {
+                    guard session.acceptsEditor(editor) else { return }
                     session.postDemo(at: Date.now.formatted(date: .omitted, time: .shortened))
                     focus.wrappedValue = true
                 } label: {
