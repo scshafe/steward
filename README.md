@@ -8,6 +8,8 @@ default a deterministic responder acknowledges messages and links memory IDs.
 [Opt-in Pi chat](#opt-in-pi-chat) uses the ChatGPT subscription route. Neither
 mode runs project tasks, imports history or replaces a running coordinator.
 
+[Start a parallel desktop conversation](docs/terminal.md) · [Readiness checklist](docs/readiness.md) · [Phased roadmap](docs/roadmap.md)
+
 ## Try the offline conversation
 
 Use Node.js 24 with SQLite FTS5 on a POSIX system. Give the terminal a new,
@@ -29,8 +31,9 @@ What should we check before Fridays?
 /quit
 ```
 
-Run the same command again, or open a second terminal on the same directory.
-Try `/search Fridays`, `/memory`, `/task order-1` and `/context`. Resending
+Run the same command again, or follow from a second, read-only terminal with
+`node chat.mjs ~/steward-sandbox --view`. Try `/turn 1`, `/search Fridays`,
+`/memory`, `/task order-1` and `/context`. Resending
 `/send` or `/delegate` with the original ID and text won't create another
 turn or task. `/changes N` resumes after cursor N. `/history N` reads messages
 after message N. Both return up to 100 items. `/help` lists the commands.
@@ -56,19 +59,24 @@ a limit](https://help.openai.com/en/articles/12642688). Pi cannot check those
 billing controls. `--no-overage-confirmed` records your assertion for this
 invocation; it is **not** a spending cap. If unsure, stay offline.
 
-Only after that check, run the two-request fictional continuity test, then
-start a separate private conversation if it passes:
+The optional `node pi-check.mjs "$SDK" --no-overage-confirmed` uses **two**
+model requests on a disposable fictional store. It is not a startup step.
+Once account controls are confirmed, start the [desktop pilot](docs/terminal.md)
+in a separate, new private directory:
 
 ```sh
-node pi-check.mjs "$SDK" --no-overage-confirmed
-node chat.mjs ~/steward-pilot --live "$SDK" --no-overage-confirmed
+STORE="$HOME/.local/share/steward/owner"
+node chat.mjs "$STORE" --live "$SDK" --no-overage-confirmed
 ```
 
 Live questions send the current text and bounded prior context (recent turns,
 excerpts, related history, memory and task status) to ChatGPT. Use a new
-store and fictional data for the pilot. Reopen the same directory to resume.
-`Ctrl-C` cancels a turn. After a stop, inspect `/history`; `/resolve N` marks
-an unanswered input uncertain without resending it. There is no fallback.
+store for non-sensitive chat. Reopen with the same mode and directory to resume.
+`Ctrl-C` requests cancellation; EOF lets submitted lines finish. After a stop,
+`node chat.mjs "$STORE" --status` reports the latest local outcome without
+printing text or contacting Pi. Inspect `/turn N` before considering any new
+request. `/resolve N` marks an abandoned input uncertain without resending it.
+There is no fallback. See [backup and recovery](docs/terminal.md#backup-and-drill).
 
 ## Run the delegation demo and tests
 

@@ -42,11 +42,12 @@ export class ModelRuntime {
     const question = context.messages[1].content;
     options.onPayload({ model: model.id, reasoning: { effort: 'max' }, store: false, tool_choice: 'none' }, model);
     options.onResponse({ status: 200 });
-    if (question === 'Quota fixture') {
-      options.onResponse({ status: 429 });
+    if (question === 'Quota fixture' || question === 'Authentication fixture') {
+      options.onResponse({ status: question === 'Quota fixture' ? 429 : 401 });
       throw new Error('diagnostic-sentinel');
     }
     if (question === 'Lost process fixture') process.exit(3);
+    if (question.startsWith('Slow fixture:')) await new Promise(resolve => setTimeout(resolve, 200));
     if (question === 'Interrupt fixture') {
       await new Promise(resolve => {
         const timeout = setTimeout(resolve, 10000);

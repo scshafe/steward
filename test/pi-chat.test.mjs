@@ -160,13 +160,20 @@ test('Ctrl-C during a turn preserves the input and stops queued messages', async
   chat.close();
 });
 
-for (const [prompt, reason] of [['Quota fixture', 'quota'], ['Lost process fixture', 'uncertain']]) {
+for (const [prompt, reason, guidance] of [
+  ['Quota fixture', 'quota', /Wait for included capacity/],
+  ['Authentication fixture', 'authentication', /Check the assigned Pi sign-in/],
+  ['Lost process fixture', 'uncertain', /provider outcome is unknown/],
+]) {
   test(`terminal: ${reason} stops buffered work and a restart does not replay`, t => {
     const db = fixture(t);
     const result = db.chat(`/send fixed ${prompt}`, 'Never sent');
     assert.equal(result.status, 1);
     assert.match(result.stdout, /No retry or fallback/);
+    assert.match(result.stdout, guidance);
     assert.doesNotMatch(result.stdout + result.stderr, /sentinel/);
+    const status = db.node(['chat.mjs', db.store, '--status']);
+    assert.deepEqual(JSON.parse(status.stdout), { ownerSeq: 1, replySeq: 2, outcome: reason });
     const restarted = db.chat('/history', '/quit');
     assert.equal(restarted.status, 0);
     const chat = db.open();

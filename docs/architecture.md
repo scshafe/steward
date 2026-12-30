@@ -14,6 +14,16 @@ share a database so a change and its notification commit together. This is a
 trusted local prototype, **not** authentication or a shared filesystem protocol.
 Don't give the database to a project, runtime or remote device.
 
+- The first writer records `live` or `offline`, not the SDK path or spending
+  confirmation. The terminal refuses to switch modes or adopt an unmarked
+  nonempty transcript. A local `--view` client opens SQLite read-only, without
+  schema setup or compaction. Its initial previews and cursor are one snapshot;
+  it polls subsequent changes while idle. This is not remote device sync.
+- `--status [owner-number]` returns only local sequence numbers and an outcome.
+  An input can commit before its answer. An answer can commit before the terminal
+  displays it. EOF during an asynchronous response must not redraw the closed
+  input; finish submitted lines, but stop buffered work on cancellation or a
+  typed stop. Never infer provider success from process exit or terminal text.
 - `send(clientId, text, respond)` commits the owner's message before calling
   `respond` outside the transaction. It receives the bounded snapshot and
   complete current text. A live input over 32,000 UTF-16 units stays in local
@@ -22,9 +32,10 @@ Don't give the database to a project, runtime or remote device.
   A stable opaque ID with identical text returns the original exchange; any
   other reuse fails. A crash can leave an unanswered message. Reopening shows
   it, never replays it. `/resolve N` explicitly closes an unanswered input
-  with an uncertain stop and fences late results. The adapter can return a typed stop (`permission`,
-  `quota`, `authentication`, `uncertain`). Unexpected failures record only
-  `uncertain`, never raw diagnostics. There is no provider fallback.
+  with an uncertain stop and fences late results. The adapter can return a
+  typed stop (`permission`, `quota`, `authentication`, `uncertain`). Unexpected
+  failures record only `uncertain`, never raw diagnostics. There is no provider
+  fallback.
 - `sync(cursor)` projects up to 100 changes in committed order, including
   events written by standalone journal processes. Start at zero, apply by
   message sequence, memory ID or event sequence and save the last cursor.
@@ -48,8 +59,8 @@ snapshot. At turn time, up to eight literal query terms retrieve four ranked
 excerpts outside the tail (up to 480 units each). Up to six of the 12 memory
 slots favor related entries over recency. Recall reads the current FTS indexes;
 it does not create another persistent copy. A single oversized message is
-clipped only in the preview. These
-are deterministic excerpts, not a semantic summary or a model token budget.
+clipped only in the preview. These are deterministic excerpts, not a semantic
+summary or a model token budget.
 The transcript and journal remain authoritative across runtime changes.
 
 `/search phrase` uses quoted FTS5 phrase search across the original messages,
@@ -64,8 +75,9 @@ summaries. An in-flight reply based on pre-edit context is discarded.
 
 This is logical deletion, not secure erasure of disk pages or backups. Opaque
 IDs remain reserved. Independent messages, task records and any copies made
-outside the store are not edited. Use fictional data until real access control,
-retention and migration have been verified.
+outside the store are not edited. Limit the [local pilot](terminal.md) to
+non-sensitive conversations on a trusted account and protected disk.
+`node snapshot.mjs` creates a verified copy, not an encrypted backup service.
 
 ## Implemented: local task journal
 
@@ -167,6 +179,7 @@ changing its assigned provider. Keep real routing tables outside this repository
 
 ## Roadmap
 
+See the [phased product roadmap](roadmap.md) and [adoption gates](readiness.md).
 The first adoption target is the owner's daily conversation. Keep the existing
 interface and coordinator running while testing in isolation. Before a switch,
 verify a live turn, restart and recall, a scoped delegation and a declined
@@ -180,8 +193,8 @@ are separate opt-in decisions, never side effects of starting a chat.
    exercise denied tools, quota stops and interruptions without fallback.
 3. **Continuous chat (local slice implemented).** Tests force compaction
    mid-task and restart; two local clients see the same history and one pending
-   decision. Add authenticated device sync and verify live chat continuity
-   across runtime changes before considering daily use.
+   decision. Verify live continuity on the desktop first. Authenticated device
+   sync is a separate gate before remote use.
 4. **Project pilot.** Add scoped worker identities, configurable role/model
    policies, receipts and recovery. Run a failing test in a disposable checkout,
    have another worker review the patch, and prove a decline prevents application.
