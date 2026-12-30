@@ -38,8 +38,8 @@ work. Verify bounded memory and smooth reading on long fictional sessions.
 
 Distinguish an exclusively managed project session from a Steward conversation
 with runtime-independent history. The [isolated offline rehearsal](offline-pi.md)
-uses only invented sessions and a fake model. No takeover of an existing
-interactive process. Keep models, tool execution and persistent management on
+uses only invented sessions and a fake model. The [separated candidate](host-candidate.md)
+is offline evidence, not host setup. No takeover of an existing interactive process. Keep models, tool execution and persistent management on
 the host; no provider profile on the Mac. Before protected live integration,
 independently verify [owner isolation and recovery](owner-protection.md),
 [interface contracts](protection-contracts.md), policy and account controls.
