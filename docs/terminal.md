@@ -103,7 +103,8 @@ composition, individual lines are still independent messages or commands.
 | --- | --- |
 | Review the last exchanges and open decisions | `/recent` shows six message previews, unanswered inputs and outstanding reviews. |
 | Inspect a citation | `/turn 12` displays the full exchange, using either side's message number. |
-| Inspect local privacy and recovery | `/privacy` reports checkpoint state, eligible counts, pending turn numbers, running task count and the latest local receipt. |
+| Inspect local privacy and recovery | `/privacy` reports checkpoint state, eligible counts, unanswered turns, running tasks, unresolved effects, untracked turns and the last receipt. |
+| Inspect possible effects | `/effects` lists open effects. `/effects 3` inspects **effect** 3, not message 3. |
 | Check future context eligibility | `/sharing 12` checks either side of a turn and lists the IDs of memories currently citing it. Without a number, check the latest owner input. |
 | Search beyond compaction | `/search paper lantern`, then `/search-before 120 paper lantern` for older hits. `/history 120` reads forward. |
 | Inspect working context | `/context` shows recent excerpts, the tail, memory previews and task status. Question-specific matches are selected at send time. |
@@ -114,7 +115,8 @@ composition, individual lines are still independent messages or commands.
 
 `/unshare` does not recall an already sent request, remove independent copies
 or redact the same material in other messages. Local search and memory still
-show it. A memory follows its current citation. Take a fresh snapshot after
+show it. Repeating the exclusion on either half does not create another edit.
+A memory follows its current citation. Take a fresh snapshot after
 revocation; the previous one is stale. As with erasure, rolling back **all**
 local evidence can undo this protection.
 
@@ -133,6 +135,7 @@ checkout, use the same `STORE`. These commands do not need a Pi profile:
 STORE="$HOME/.local/share/steward/owner"
 node chat.mjs "$STORE" --privacy
 node chat.mjs "$STORE" --status
+node chat.mjs "$STORE" --effects
 node chat.mjs "$STORE" --sharing
 node chat.mjs "$STORE" --view
 ```
@@ -178,6 +181,22 @@ A bookmark contains a store identifier and cursor, not message content or access
 rights. A different store, a snapshot or a restored copy rejects it. Check the
 directory before starting a new view. Older stores without bookmarks can still
 be read. Only opening a compatible writer initializes a new bookmark stream.
+
+### Distinguish a turn from a possible effect
+
+`--effects` reports unresolved live handoffs. `--effects 3` checks one effect
+and its evidence, if present. These are local identifiers, not provider
+receipts or proof of cost. A recorded answer confirms only the completed chat
+invocation, not any action claimed by its text. An interruption or stop after
+handoff can leave a possible effect open. `/resolve` closes an abandoned turn
+**only**. Neither that command, erasure nor unsharing settles its effect.
+
+Do not repeat an uncertain request. A distinct, unrelated chat-only question
+can proceed once there is no unanswered turn. Keep the effect under review;
+there is no authenticated provider reconciliation or manual settlement command
+in the pilot. `untrackedOwnerTurns` counts turns without a handoff record,
+including older history, offline input and local size refusals. A legacy store
+without the ledger reports `null` counts, not zero. Do not infer past safety.
 
 ### Recover an interrupted turn
 

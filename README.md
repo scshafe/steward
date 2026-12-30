@@ -97,7 +97,9 @@ printing text or contacting Pi. Use `node chat.mjs "$STORE" --sharing N` to
 check future context eligibility and linked memory IDs. Neither check proves
 provider delivery. Inspect `/turn N` before considering any new request. Erasing
 an unanswered input does not release the hold. `/resolve N` explicitly marks an
-abandoned input uncertain without resending it. There is no fallback. See [backup and recovery](docs/terminal.md#backup-and-drill).
+abandoned input uncertain without resending it. This is not settlement of a
+possible external effect. Inspect `node chat.mjs "$STORE" --effects` for
+unresolved handoffs. Do not replay them. There is no fallback. See [backup and recovery](docs/terminal.md#backup-and-drill).
 
 ## Rehearse protected recovery offline
 
@@ -105,6 +107,8 @@ abandoned input uncertain without resending it. There is no fallback. See [backu
 loss or rollback of the desktop, independent freshness checks and encrypted
 backup inspection. It uses fictional data and an ephemeral key. This is a
 [design and drill](docs/owner-protection.md), **not protection for your store**.
+The [draft interface contracts](docs/protection-contracts.md) include separate
+admission, settlement and uncertain-effect drills.
 
 ## Run the delegation demo and tests
 

@@ -100,8 +100,24 @@ implementation team. The checks below are separate from the verified baseline.
   Independent retest pending.
 - **High before delegation — incomplete effect accounting.** A simulated
   runtime exception produced an uncertain receipt but no outstanding witness
-  count. A conversational stop is not proof of external settlement. This
-  finding blocks any reliance on the fixture for delegated execution.
+  count. A conversational stop is not proof of external settlement. The
+  revised implementation records an effect before live handoff, preserves
+  open effects and explicit evidence across erasure and recovery, and tracks
+  their count separately in the witness. `test/effects.test.mjs` exercises
+  unrelated chat, claim-scoped barriers and simulated destination receipts.
+  Independent retest pending. Real delegation remains blocked.
+
+### What remains unverified
+
+The [draft interface contracts](protection-contracts.md) specify proposed
+owner IPC, connector restrictions, conditional settlement, evidence, backup,
+retention, key custody and acceptance criteria. Neither simulated peer handles
+nor synthetic receipts authenticate a real principal or destination. The local
+terminal has no independent witness or authenticated settlement authority.
+There is no external backup, key-loss drill, host isolation proof, measured
+30-minute recovery result or guarantee of zero loss. Those targets, custody,
+retention and infrastructure choices await owner decisions. Non-sensitive
+parallel testing only; no provisioning or operational handoff is implied.
 
 ## Gate A — independent, parallel desktop chat
 

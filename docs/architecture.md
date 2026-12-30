@@ -60,6 +60,15 @@ Don't give the database to a project, runtime or remote device.
   typed stop (`permission`, `quota`, `authentication`, `uncertain`). Unexpected
   failures record only `uncertain`, never raw diagnostics. There is no provider
   fallback.
+- A new live handoff inserts an `effects` row in the admission transaction,
+  before calling the runtime. A local pre-dispatch size refusal has none.
+  Trusted chat completion records separate `effect_evidence` only for that
+  invocation. Post-handoff stops are conservatively unresolved. A claim in
+  model text cannot settle a delegated effect. Erasure and `/resolve` change
+  neither the admission nor its evidence. No past evidence is invented for
+  older transcripts. `--privacy` separates open effects from unanswered turns,
+  running claims and owner turns without a tracking record. `--effects [ID]`
+  inspects non-content records. No terminal command clears an effect.
 - `sync(cursor)` projects up to 100 changes in committed order, including
   events written by standalone journal processes. Start at zero, apply by
   message sequence, memory ID or event sequence and save the last cursor.
@@ -203,6 +212,10 @@ owner submits → queued → brain → assigned → implementer → proposed →
   Changing the payload requires a new ID.
 - Each role claims work before acting. Its `running` event sequence identifies
   the attempt. Only that attempt can finish. Missing capacity records a hold.
+- The [fictional reconciliation drill](protection-contracts.md#4-durable-effect-reconciliation)
+  admits at most one simulated action per claim. A task with an unresolved
+  effect cannot advance on a worker report. A bound destination receipt can
+  reconcile an effect, but cannot itself complete a role or authorize a retry.
 - A restart cannot tell whether a worker already performed an external action.
   A `running` task stays claimed. Do not reclaim it on a timer. A future
   reconciler must check the destination for a receipt or ask the owner if
