@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
+import { maxInputUnits } from './chat-policy.mjs';
 import { WorkingContext } from './context.mjs';
 import { Journal } from './journal.mjs';
 import { required, streamId, transaction } from './store.mjs';
@@ -25,6 +26,7 @@ export class Conversation {
   #context;
   #readOnly;
   #stream;
+  #scope;
 
   constructor(path, { readOnly = false, terminalMode, ...limits } = {}) {
     this.#readOnly = readOnly;
@@ -40,6 +42,12 @@ export class Conversation {
         });
       }
       this.#stream = streamId(this.#db);
+      // An unclassified/local writer cannot grant its turns to a live runtime.
+      this.#scope = terminalMode ?? 'offline';
+      if (readOnly) {
+        const hasPolicy = this.#db.prepare("SELECT 1 FROM sqlite_schema WHERE name='context_sources'").get();
+        this.#scope = hasPolicy ? this.#db.prepare('SELECT mode FROM terminal_mode').get()?.mode ?? 'offline' : null;
+      }
     } catch (error) {
       this.close();
       throw error;
@@ -187,7 +195,8 @@ export class Conversation {
   context() {
     return transaction(this.#db, () => {
       if (!this.#readOnly) this.#context.compact();
-      return this.#context.snapshot();
+      if (!this.#scope) throw new Error('No context policy in this store. Use /history or /memory.');
+      return this.#context.snapshot(this.#scope);
     }, { readOnly: this.#readOnly });
   }
 
@@ -211,7 +220,14 @@ export class Conversation {
         INSERT INTO messages(clientId, role, text) VALUES (?, 'owner', ?) RETURNING *
       `).get(clientId, text);
       this.#context.compact();
-      return { message, context: this.#context.snapshot(text), version: this.#lastEdit() };
+      if (this.#scope === 'live' && text.length > maxInputUnits) {
+        const reply = this.#db.prepare(`
+          INSERT INTO messages(replyTo, role, text) VALUES (?, 'stop', 'permission') RETURNING *
+        `).get(message.seq);
+        this.#context.compact();
+        return { message, reply };
+      }
+      return { message, context: this.#context.snapshot(this.#scope, message), version: this.#lastEdit() };
     });
     if (!turn.context) return turn;
 
@@ -237,6 +253,10 @@ export class Conversation {
       const reply = this.#db.prepare(`
         INSERT INTO messages(replyTo, role, text) VALUES (?, ?, ?) RETURNING *
       `).get(turn.message.seq, role, body);
+      if (role === 'assistant') {
+        this.#db.prepare('INSERT INTO context_turns(ownerSeq, scope) VALUES (?, ?)')
+          .run(turn.message.seq, this.#scope);
+      }
       this.#context.compact();
       return { message: turn.message, reply };
     });

@@ -13,7 +13,7 @@ const sdk = resolve('fixtures/pi-sdk.mjs');
 const request = {
   noOverageConfirmed: true,
   text: 'Hello',
-  snapshot: { recent: [{ seq: 1, role: 'owner', text: 'Hello' }] },
+  snapshot: { scope: 'live', recent: [{ seq: 1, role: 'owner', text: 'Hello' }] },
 };
 const run = (runtime, input = request) => runPi(runtime, input, new AbortController().signal);
 
@@ -41,6 +41,9 @@ test('policy blocks unknown spend, alternative models, endpoints, keys and lower
   assert.deepEqual(await run(runtime, { check: true }), { ready: true });
   assert.deepEqual(await run(runtime, { ...request, noOverageConfirmed: false }), { stop: 'permission' });
   assert.deepEqual(await run(runtime, { ...request, text: 'a'.repeat(32001) }), { stop: 'permission' });
+  for (const scope of [undefined, 'offline']) {
+    assert.deepEqual(await run(runtime, { ...request, snapshot: { ...request.snapshot, scope } }), { stop: 'permission' });
+  }
   const model = runtime.getPhysicalModel('openai-codex', 'gpt-6.3-astra');
   for (const mismatch of [{ id: 'other' }, { provider: 'openai' }, { api: 'other' },
     { baseUrl: 'https://example.invalid' }, { thinkingLevelMap: { max: 'high' } }]) {
@@ -101,9 +104,11 @@ test('a long current question is complete even when its snapshot has been clippe
   let received;
   runtime.complete = async (model, context, options) => {
     received = context.messages.at(-1).content;
+    assert.doesNotMatch(JSON.stringify(context), /not-for-provider/);
     return ModelRuntime.prototype.complete.call(runtime, model, context, options);
   };
-  assert.equal(await run(runtime, { ...request, text }), 'Noted.');
+  const snapshot = { ...request.snapshot, localOnly: 'not-for-provider', tasks: ['not-for-provider'] };
+  assert.equal(await run(runtime, { ...request, text, snapshot }), 'Noted.');
   assert.equal(received, text);
 });
 

@@ -16,10 +16,27 @@ CREATE TABLE IF NOT EXISTS messages (
          (role != 'owner' AND clientId IS NULL AND replyTo IS NOT NULL))
 ) STRICT;
 
+-- Positive grants, never inferred from old messages or model text. A grant
+-- is inserted in the same transaction as a completed answer. Both halves
+-- must still be present; deleting either revokes the entire source pair.
+CREATE TABLE IF NOT EXISTS context_turns (
+  ownerSeq INTEGER PRIMARY KEY REFERENCES messages(seq),
+  scope TEXT NOT NULL CHECK (scope IN ('live', 'offline'))
+) STRICT;
+CREATE VIEW IF NOT EXISTS context_sources AS
+  SELECT m.seq, t.scope
+  FROM context_turns t
+  JOIN messages o ON o.seq = t.ownerSeq AND o.role = 'owner' AND o.text IS NOT NULL
+  JOIN messages r ON r.replyTo = o.seq AND r.role = 'assistant' AND r.text IS NOT NULL
+  JOIN messages m ON coalesce(m.replyTo, m.seq) = t.ownerSeq;
+CREATE TRIGGER IF NOT EXISTS revoke_context AFTER UPDATE OF text ON messages BEGIN
+  DELETE FROM context_turns WHERE ownerSeq = coalesce(old.replyTo, old.seq);
+END;
+
 CREATE TABLE IF NOT EXISTS summaries (
   firstSeq INTEGER PRIMARY KEY,
   lastSeq INTEGER NOT NULL UNIQUE,
-  text TEXT NOT NULL
+  text TEXT NOT NULL -- legacy cache; new excerpts are projected from eligible sources
 ) STRICT;
 
 CREATE TABLE IF NOT EXISTS memories (

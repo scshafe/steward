@@ -19,7 +19,7 @@ console.log('Pi reports ChatGPT subscription access and Astra 6.3 Max support. N
 async function verifyContinuity(path) {
   const locker = randomUUID().slice(0, 8);
   const beacon = randomUUID().slice(0, 8);
-  const open = () => new Conversation(path, { maxMessages: 4 });
+  const open = () => new Conversation(path, { terminalMode: 'live', maxMessages: 4 });
   let chat = open();
   try {
     const note = await chat.send('note', `The box identifier is ${locker}.`, () => 'Recorded.');

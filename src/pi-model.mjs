@@ -1,3 +1,5 @@
+import { maxInputUnits } from './chat-policy.mjs';
+
 // Use Pi's model runtime directly, not the coding agent loop. There is exactly
 // one completion, no tool registry, extension discovery, routing or Pi history.
 const provider = 'openai-codex';
@@ -34,16 +36,18 @@ export async function runPi(runtime, request, signal) {
   if (!pinned(model)) return { stop: 'permission' };
   if (!runtime.isUsingSubscription(provider)) return { stop: 'authentication' };
   if (request.check === true) return { ready: true };
-  if (request.noOverageConfirmed !== true || request.text.length > 32000) return { stop: 'permission' };
+  if (request.noOverageConfirmed !== true || request.snapshot?.scope !== 'live' ||
+      request.text.length > maxInputUnits) return { stop: 'permission' };
 
-  const { recent, ...reference } = request.snapshot;
+  // Explicit allowlist: a new local snapshot field is never shared by default.
+  const { recent, summaries, memories, recall } = request.snapshot;
   const current = recent.at(-1);
   if (current?.role !== 'owner') return { stop: 'permission' };
   const context = {
     systemPrompt,
     messages: [
       { role: 'user', timestamp: Date.now(), content: 'Steward reference data:\n' + JSON.stringify({
-        ...reference, recent: recent.slice(0, -1), currentSeq: current.seq, date: current.createdAt,
+        summaries, memories, recall, recent: recent.slice(0, -1), currentSeq: current.seq, date: current.createdAt,
       }) },
       // The snapshot may clip the newest message. Never answer a truncated question.
       { role: 'user', timestamp: Date.now(), content: request.text },
