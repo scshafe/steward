@@ -12,6 +12,8 @@ const inputs = {
   resolve: [number], erase: [number], unshare: [number], forget: [number],
   remember: [required, number, required], correct: [number, required, number, required],
   delegate: [required, required, required], claim: [required],
+  attempt: [required, number], finish: [required, number],
+  reconcile: [number, proof => { if (!proof) throw new Error('Verified destination receipt required'); }],
 };
 
 export function preflight(path, expected, action, args) {
@@ -29,7 +31,8 @@ export function preflight(path, expected, action, args) {
           if (prior.text !== value) throw new Error('Message ID already used');
           return { duplicate: true, ownerSeq: prior.seq };
         }
-        if (expected.unanswered || expected.running) throw new Error('Unresolved execution; no new request');
+        // Unrelated chat is not a retry of a scoped claim or settled turn.
+        if (expected.unanswered) throw new Error('Unresolved execution; no new request');
         break;
       }
       case 'correct':
@@ -70,6 +73,28 @@ export function preflight(path, expected, action, args) {
         if (prior) {
           if (prior.project !== value || prior.text !== text) throw new Error('Submission ID already used');
           return { duplicate: true };
+        }
+        break;
+      }
+      case 'reconcile': {
+        if (value.effectId !== id) throw new Error('Mismatched destination receipt');
+        const prior = db.prepare('SELECT * FROM effect_evidence WHERE effectId = ?').get(id);
+        if (prior?.issuer === 'destination' && prior.reference === value.reference) return { duplicate: true };
+        if (prior || !db.prepare('SELECT 1 FROM unresolved_effects WHERE id = ? AND operation = ?').get(id, value.operation)) {
+          throw new Error('Not an unresolved effect');
+        }
+        break;
+      }
+      case 'attempt':
+      case 'finish': {
+        const latest = db.prepare('SELECT * FROM events WHERE task = ? ORDER BY seq DESC LIMIT 1').get(id);
+        if (latest?.seq !== value || latest.status !== 'running' || latest.actor !== 'brain') {
+          throw new Error('Stale claim');
+        }
+        const prior = db.prepare('SELECT id FROM effects WHERE claimSeq = ?').get(value);
+        if (action === 'attempt' && prior) return { duplicate: true, effectId: prior.id };
+        if (db.prepare('SELECT 1 FROM unresolved_effects WHERE claimSeq = ?').get(value)) {
+          throw new Error('Unresolved task effect');
         }
         break;
       }

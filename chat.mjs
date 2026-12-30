@@ -7,7 +7,7 @@ import { liveFlag, piChat } from './src/pi.mjs';
 
 const readHelp = `/recent   /turn message-number   /history [after-message]   /changes [cursor]
 /search phrase   /search-before message-number phrase   /context   /privacy   /sharing [message-number]
-/memory [phrase]   /tasks   /task ID   /help   /quit`;
+/memory [phrase]   /effects [effect-number]   /tasks   /task ID   /help   /quit`;
 const help = `Type a line to save it, or /send ID text to use a stable retry ID.
 ${readHelp}
 /compose before pasting; use the displayed draft number to preview, then submit or cancel
@@ -64,7 +64,7 @@ const advice = {
   quota: 'Subscription limit. Wait for included capacity; do not switch providers or buy credits.',
   authentication: 'Check the assigned Pi sign-in outside Steward before reopening.',
   permission: 'Check the pinned model, Max effort, chat-only policy and 32,000 UTF-16 unit input limit.',
-  uncertain: 'The provider outcome is unknown. Inspect the saved turn; do not automatically resend.',
+  uncertain: 'The provider outcome is unknown. Check /effects and the saved turn; do not automatically resend.',
 };
 
 function displayResume({ recent, pending, unanswered }) {
@@ -146,6 +146,7 @@ async function handle(chat, line, respond) {
     case '/search-before': return chat.search(rest, number(id)).forEach(message);
     case '/context': return displayContext(chat);
     case '/privacy': return show(JSON.stringify(chat.privacy()));
+    case '/effects': return show(JSON.stringify(chat.effects(args ? number(args) : undefined)));
     case '/sharing': return displaySharing(chat.sharing(args ? number(args) : undefined));
     case '/changes': return displayChanges(chat.sync(number(args || '0')));
     case '/memory': return chat.memories(args || undefined).forEach(memory);
@@ -154,7 +155,9 @@ async function handle(chat, line, respond) {
   }
   if (!respond) throw new Error('Read-only viewer. Try /help.');
   switch (command) {
-    case '/resolve': return message(chat.resolve(number(args)));
+    case '/resolve':
+      message(chat.resolve(number(args)));
+      return show('Conversation closed as uncertain. This does not settle any external effect. Check /effects.');
     case '/remember': return memory(chat.remember(id, number(key), body));
     case '/correct': {
       const [source, text] = split(body);
@@ -165,7 +168,7 @@ async function handle(chat, line, respond) {
       return show(`Forgot memory ${args}.`);
     case '/unshare': {
       const owner = chat.unshare(number(args));
-      return show(`Owner #${owner}, its reply and cited memories excluded from future context. Local text kept; past delivery unchanged.`);
+      return show(`Owner #${owner}, its reply and cited memories excluded from future context. No deletion or retraction of past delivery.`);
     }
     case '/erase': {
       const seq = number(args);
@@ -189,12 +192,12 @@ const [dir, mode, argument, confirmation] = process.argv.slice(2);
 const view = mode === '--view';
 const resumeLive = mode === '--resume-live';
 const live = mode === '--live' || resumeLive;
-const readOnly = view || mode === '--status' || mode === '--sharing' || mode === '--privacy';
+const readOnly = view || ['--status', '--sharing', '--privacy', '--effects'].includes(mode);
 const validMode = mode === undefined || (readOnly && confirmation === undefined &&
   (mode !== '--privacy' || argument === undefined)) ||
   (live && process.argv.length === 6 && confirmation === liveFlag);
 if (!dir || dir.startsWith('-') || !validMode) {
-  throw new Error(`Usage: node chat.mjs <private-directory> [--view [bookmark] | --privacy | --status [owner-number] | --sharing [message-number] | (--live | --resume-live) /absolute/path/to/pi-sdk/dist/index.js ${liveFlag}]`);
+  throw new Error(`Usage: node chat.mjs <private-directory> [--view [bookmark] | --privacy | --effects [effect-number] | --status [owner-number] | --sharing [message-number] | (--live | --resume-live) /absolute/path/to/pi-sdk/dist/index.js ${liveFlag}]`);
 }
 const pi = live ? piChat(argument, confirmation) : null;
 process.umask(0o077);
@@ -210,7 +213,8 @@ if (!readOnly && !lock) {
     if (mode === '--privacy') console.log(JSON.stringify(chat.privacy()));
     else if (readOnly && !view) {
       const seq = argument === undefined ? undefined : number(argument);
-      console.log(JSON.stringify(mode === '--sharing' ? chat.sharing(seq) : chat.receipt(seq)));
+      const result = mode === '--sharing' ? chat.sharing(seq) : mode === '--effects' ? chat.effects(seq) : chat.receipt(seq);
+      console.log(JSON.stringify(result));
     } else await runTerminal(chat);
   } catch (error) {
     if (!(error instanceof RecoveryHold)) throw error;
@@ -245,6 +249,7 @@ async function runTerminal(chat) {
     if (report.checkpoint !== 'local-match') throw new RecoveryHold();
     show('Resumed without history previews. Use /recent in private. Local agreement cannot rule out rollback.');
     show(JSON.stringify(report));
+    if (report.unresolvedEffects) show('Unverified effects remain. Check /effects; do not repeat uncertain actions.');
     if (Object.hasOwn(advice, report.last.outcome)) show(advice[report.last.outcome]);
     for (const seq of report.unanswered) show(`Unanswered #${seq}. Inspect /turn ${seq} before any new request.`);
   } else {

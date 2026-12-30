@@ -111,7 +111,10 @@ test('unsharing either half keeps local history but removes both halves and memo
   p.chat.remember('inference', 2, 'LocalOnly garden guess');
   const mark = p.chat.resume().bookmark;
   assert.equal(p.chat.unshare(2), 1);
-  assert.throws(() => p.chat.unshare(1), /No live grant/);
+  const excluded = p.chat.resume().bookmark;
+  assert.equal(p.chat.unshare(1), 1);
+  assert.equal(p.chat.resume().bookmark, excluded);
+  assert.throws(() => p.chat.unshare(99), /Message not found/);
   assert.deepEqual(p.chat.syncPage(mark).changes.map(({ cursor, ...data }) => data), [{ sharingChanged: true }]);
   assert.equal(p.chat.privacy().eligibleMemories, 0);
   assert.equal(p.chat.sharing(1).eligible, false);

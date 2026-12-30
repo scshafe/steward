@@ -1,5 +1,7 @@
 # Owner isolation and protected recovery
 
+See the [implementation-independent interface contracts and acceptance drills](protection-contracts.md).
+
 **Proposal and fictional drill, not an operating mode.** The desktop terminal
 still uses one local OS account and two local databases. It has neither a
 separate owner service nor an external freshness check. Keep it non-sensitive
@@ -134,8 +136,8 @@ These are proposed acceptance targets, not observed service guarantees.
 From the repository root, without a profile, key file or external service:
 
 ```sh
-node --test test/protected-recovery.test.mjs
-node --test test/recovery.test.mjs test/pty.test.mjs
+node --test test/protected-recovery.test.mjs test/admission.test.mjs
+node --test test/effects.test.mjs test/recovery.test.mjs test/pty.test.mjs
 ```
 
 `fixtures/owner-lab.mjs` creates a disposable real SQLite conversation. A mock
@@ -143,8 +145,8 @@ peer handle gates entry, and a deterministic responder receives only a copy of
 selected data. `fixtures/protected-backup.mjs` models the remote witness in
 memory outside the disposable filesystem. It encrypts logical records with
 Node Web Crypto AES-256-GCM, a fresh random 96-bit IV, 128-bit tag and an
-ephemeral non-exportable key. Expected domain, format, generation, revision and
-hold counts are authenticated as additional data. The witness binds the exact
+ephemeral non-exportable key. Expected domain, format, generation, revision,
+disposition and all three hold counts are authenticated as additional data. The witness binds the exact
 ciphertext by its SHA-256 digest. The small fixture rechecks the prior object
 before proceeding, not a production strategy for large stores. Only authenticated rows enter
 a new in-memory database for inspection. No reusable backup is produced.
@@ -163,7 +165,12 @@ Independent checks:
 4. Interrupt before local change, after commit, after upload and after witness
    publication. Lose the witness during a potential runtime effect. Check
    durable holds versus inspectable acknowledgements and count runtime calls.
-5. Swap generations, corrupt or truncate a blob, substitute a key, disconnect
+5. Throw during a simulated runtime call. Confirm an uncertain conversational
+   stop can coexist with a ready checkpoint and a nonzero open-effect count.
+   Check that explicit orphan closure, erasure and role reports cannot settle
+   an effect. Require an independently bound fictional receipt, never a new
+   invocation. Verify safe unrelated chat does not release the barrier.
+6. Swap generations, corrupt or truncate a blob, substitute a key, disconnect
    the witness or race an inspection with a reservation. Expect no partial
    disclosure, stale publication, implicit reset or retry.
 
