@@ -38,8 +38,9 @@ append the last bookmark displayed by the viewer. Try `/turn 1`,
 `/send` or `/delegate` with the original ID and text won't create another
 turn or task. `/changes N` resumes after cursor N. `/history N` reads messages
 after message N. Both return up to 100 items. `/help` lists the commands.
-Only type trusted owner input; don't pipe in history or model output. For a
-multiline message enter `/compose`, paste the lines, then `/end` or `/cancel`.
+Only type trusted owner input; don't pipe in history or model output. Enter
+`/compose` **before pasting**. Use the displayed numbered `/preview`, then the
+new numbered `/submit` or `/cancel`. Fixed lines like `/end` are literal text.
 
 ## Opt-in Pi chat
 
@@ -70,9 +71,11 @@ STORE="$HOME/.local/share/steward/owner"
 node chat.mjs "$STORE" --live "$SDK" --no-overage-confirmed
 ```
 
-Live questions send the current text and bounded prior context (recent turns,
-excerpts, related history, memory and task status) to ChatGPT. Use a new
-store for non-sensitive chat. Reopen with the same mode and directory to resume.
+Live questions send the current text and bounded prior context to ChatGPT.
+Only completed live exchanges under the current policy and their cited memories
+are eligible. Stops, unanswered inputs, older unclassified history and task data
+stay out of later requests. Use one writer, a new store and non-sensitive data.
+Reopen with the same mode and directory to resume.
 `Ctrl-C` requests cancellation; EOF lets submitted lines finish. After a stop,
 `node chat.mjs "$STORE" --status` reports the latest local outcome without
 printing text or contacting Pi. Inspect `/turn N` before considering any new

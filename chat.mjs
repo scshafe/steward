@@ -61,7 +61,7 @@ function split(line) {
 const advice = {
   quota: 'Subscription limit. Wait for included capacity; do not switch providers or buy credits.',
   authentication: 'Check the assigned Pi sign-in outside Steward before reopening.',
-  permission: 'Check the pinned model, Max effort, chat-only policy and 32,000-character input limit.',
+  permission: 'Check the pinned model, Max effort, chat-only policy and 32,000 UTF-16 unit input limit.',
   uncertain: 'The provider outcome is unknown. Inspect the saved turn; do not automatically resend.',
 };
 
@@ -195,6 +195,7 @@ async function runTerminal(chat) {
   const label = view ? 'read-only viewer · no model'
     : pi ? 'live ChatGPT · Astra 6.3 Max · chat only' : 'local preview · no model or dispatch';
   console.log(`Steward · ${label} · /help for commands`);
+  if (pi) show('Non-sensitive pilot only. Subscription access is not a billing cap. Use /compose before pasting.');
   // A reconnect starts at the supplied bookmark, not at today's previews.
   // Never emit previews from a different store before validating the mark.
   let opening;

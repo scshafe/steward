@@ -5,6 +5,23 @@ including coordination, production and recurring work. Only the owner may
 approve a change of responsibility. A successful chat, test suite or review
 does not grant that approval.
 
+## Independent review and follow-up
+
+Independent review of `3423b67` confirmed the 38 baseline tests and `dev check .`
+but found three additional cases. Both the reviewer and the implementation
+team reproduced them using fictional, offline inputs. Passing the original
+suite did **not** cover these cases. Recommendation: **non-sensitive parallel
+testing only**.
+
+| Finding | Regression evidence in this revision |
+| --- | --- |
+| High: locally rejected text resurfaced in later requests | `test/context-policy.test.mjs` inspects snapshots and synthetic SDK requests across stops, restart, compaction, recall, memory and legacy caches. |
+| High: two writers submitted overlapping turns | `test/terminal.test.mjs` races four processes, kills the winning writer mid-turn, checks read-only access and requires explicit recovery. `test/conversation.test.mjs` checks transactional admission and stable IDs. |
+| Medium: pasted `/end` allowed subsequent commands to run | `test/pi-chat.test.mjs` checks a reviewed literal message, stale confirmation, cancellation and EOF, including deletion, delegation and approval lines. |
+
+- [ ] Independent retest of the revised implementation. The evidence above is
+  implementation-side regression coverage, not independent sign-off.
+
 ## Gate A — independent, parallel desktop chat
 
 Checked items are product capabilities exercised by the pilot. Unchecked items
@@ -27,12 +44,14 @@ See the [operator guide](terminal.md) for the commands.
   the wrong store or the source of a restored copy.
 - [x] **Backup and rollback:** verify a snapshot, open a restored copy, and
   preserve search, memory and decisions. Quitting does not affect other systems.
-- [ ] **Owner privacy check:** trusted account, protected local storage,
-  acceptable provider context sharing, private terminal and backup handling.
+- [ ] **Owner privacy check:** owner-controlled OS identity, profile and
+  protected storage separate from development accounts, acceptable provider
+  context sharing, private terminal and backup handling.
   Start a new store. No imports, shared database or sensitive material.
 - [ ] **Owner subscription check:** verify the correct signed-in profile,
   included allowance and no usable paid overage or auto-reload before live use.
-  The SDK cannot independently certify the billing controls.
+  Subscription authentication does not prove zero additional spending. Neither
+  the SDK nor a command-line assertion enforces the account billing controls.
 - [ ] **Owner acceptance:** in the intended shell, try one non-sensitive turn,
   save a cited fact, reopen, search and inspect it from the viewer. Rehearse
   restore before relying on the store as the only copy of anything important.
@@ -40,6 +59,12 @@ See the [operator guide](terminal.md) for the commands.
 No remote access, iOS app, historical import, real project dispatch, integration
 credentials or scheduled jobs are required for this gate. Keep using the
 existing system for anything requiring those capabilities.
+
+**Do not handle sensitive material** until owner identity and credential
+separation, storage encryption, audit, provider data flows and backup recovery
+have been verified independently. Logical deletion does not securely erase disk
+pages, scrollback, provider copies or old backups. A restore must reconcile
+subsequent erasures and sharing eligibility before use.
 
 ## Gate B — before replacing the primary assistant
 
@@ -86,7 +111,8 @@ owner decision. Record remaining exclusions rather than assuming parity.
   notifications. Test ordering and stale approvals after reconnection.
 - [ ] **Owner approval:** review evidence, remaining risks, transition order,
   single accountable coordinator and stop conditions; record explicit approval
-  per responsibility. Preserve the independent rollback path until released.
+  per responsibility. Keep one accountable production coordinator throughout.
+  Preserve the independent rollback path until released.
 
 **Stop conditions:** unexplained missing or duplicate work, a privacy boundary
 failure, billing uncertainty, a provider mismatch or unverified recovery blocks
