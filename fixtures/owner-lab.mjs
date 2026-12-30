@@ -11,7 +11,7 @@ import { ephemeralCustodian, FictionalWitness, readLocal } from './protected-bac
 
 const intents = {
   send: 'turn', abandon: 'turn', resolve: 'resolution', delegate: 'task', claim: 'task',
-  remember: 'privacy', correct: 'privacy', forget: 'privacy', erase: 'privacy',
+  remember: 'privacy', correct: 'privacy', forget: 'privacy', erase: 'privacy', unshare: 'privacy',
 };
 
 export async function ownerLab(t) {

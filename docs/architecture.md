@@ -37,6 +37,11 @@ Don't give the database to a project, runtime or remote device.
   typed stop. Quit and stop paths close readline, pause input and clean up
   polling and signal handlers before closing the database and writer lock.
   Never infer provider success from process exit or terminal text.
+- `--resume-live` is an existing-store-only live writer with the same profile,
+  billing checks and turn policy as `--live`. It starts with `/privacy` data
+  instead of transcript or journal previews. `--privacy` itself is read-only,
+  credential-free, and never opens a live session. It reports local checkpoint
+  agreement, not independent freshness or identity.
 - `--sharing [message-number]` and `/sharing` check either side of a turn.
   The outcome, current eligibility and linked memory IDs are read together in
   one transaction using the same source view as model context. This is neither
@@ -97,7 +102,13 @@ grants. Offline grants cannot be used in a live snapshot.
 - Recent history, excerpt source rows, full-text matches and both relevant
   and recent memories use the same scope and source check. A memory follows
   its current citation. Erasing either half revokes eligibility for the pair.
-  Local inspection, search, recovery and owner-only sync are independent.
+  `/unshare N` deletes the live grant without erasing either message. It
+  advances the recovery checkpoint and publishes a coalesced, content-free
+  `sharingChanged: true` marker in `syncPage`. Its edit cursor fences in-flight
+  replies based on the previous context. Companions should refresh `/privacy`
+  or `/sharing N` rather than infer which sources changed. No stored material
+  is re-sent to announce a grant change. Local inspection, search, recovery
+  and owner-only sync are independent.
 - A live snapshot excludes journal data. The worker also checks live scope and
   lists allowed reference fields explicitly. This is provenance filtering,
   not detection of material a user independently retypes as a new message.
