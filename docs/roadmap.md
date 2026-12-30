@@ -26,7 +26,8 @@ review of layout, interaction, accessibility and reading position on a Mac.
 ## M2 · Persistence and reconnect, simulated first
 
 The [portable Swift rehearsal](../apps/macos/REHEARSAL.md) now drives the
-fictional Development lab. Native verification is still required. Exercise the [session contract](mac-sessions.md)
+fictional Development lab. A [temporary preview](readiness.md#mac-review-boundary)
+passed at `c2cbf44`, not at later revisions. Exercise the [session contract](mac-sessions.md)
 with an offline fake manager, simulated streaming and tool events, persistent unsent drafts,
 privacy-aware local caching, ordered catch-up and independent execution receipts.
 Exit: loss of Wi-Fi, private network, sleep, client or server restart and a
@@ -36,7 +37,8 @@ work. Verify bounded memory and smooth reading on long fictional sessions.
 ## M3 · Isolated Pi adapter, then individually approved integration
 
 Distinguish an exclusively managed project session from a Steward conversation
-with runtime-independent history. Start offline. No takeover of an existing
+with runtime-independent history. The [isolated offline rehearsal](offline-pi.md)
+uses only invented sessions and a fake model. No takeover of an existing
 interactive process. Keep models, tool execution and persistent management on
 the host; no provider profile on the Mac. Before protected live integration,
 independently verify [owner isolation and recovery](owner-protection.md),
