@@ -3,12 +3,12 @@
 A self-hosted personal chief of staff. Talk in one continuous conversation,
 delegate to project teams and come back to decisions and evidence.
 
-**Offline prototype.** Try one persistent owner conversation in two terminals
-and a separate four-process delegation demo. The terminal acknowledges messages,
-links related memory IDs and flags pending reviews. **It is not a live model**,
-does not run tasks and is not ready to replace a daily assistant.
+**Local terminal prototype.** One conversation persists across restarts. By
+default a deterministic responder acknowledges messages and links memory IDs.
+[Opt-in Pi chat](#opt-in-pi-chat) uses the ChatGPT subscription route. Neither
+mode runs project tasks, imports history or replaces a running coordinator.
 
-## Try the conversation
+## Try the offline conversation
 
 Use Node.js 24 with SQLite FTS5 on a POSIX system. Give the terminal a new,
 private directory outside the checkout. Use fictional data only. The database
@@ -34,7 +34,41 @@ Try `/search Fridays`, `/memory`, `/task order-1` and `/context`. Resending
 `/send` or `/delegate` with the original ID and text won't create another
 turn or task. `/changes N` resumes after cursor N. `/history N` reads messages
 after message N. Both return up to 100 items. `/help` lists the commands.
-Only type trusted owner input; don't pipe in history or model output.
+Only type trusted owner input; don't pipe in history or model output. For a
+multiline message enter `/compose`, paste the lines, then `/end` or `/cancel`.
+
+## Opt-in Pi chat
+
+Use a trusted installation of `@earendil-works/pi-coding-agent` (SDK 1.12.0)
+and an already signed-in Pi profile. Set `PI_CODING_AGENT_DIR` to that
+profile's absolute directory. `SDK` below is the absolute path to the
+package's `dist/index.js`, **not** its CLI. Don't supply a key or copy credentials.
+This preflight checks the subscription type and model catalog without a prompt:
+
+```sh
+node pi-check.mjs "$SDK"
+```
+
+**Owner check before live use:** In ChatGPT Settings → Usage, verify that
+GPT-6.3 Astra is included, allowance remains, and paid credits, automatic
+reload and workspace overages cannot be used. [Codex can use credits after
+a limit](https://help.openai.com/en/articles/12642688). Pi cannot check those
+billing controls. `--no-overage-confirmed` records your assertion for this
+invocation; it is **not** a spending cap. If unsure, stay offline.
+
+Only after that check, run the two-request fictional continuity test, then
+start a separate private conversation if it passes:
+
+```sh
+node pi-check.mjs "$SDK" --no-overage-confirmed
+node chat.mjs ~/steward-pilot --live "$SDK" --no-overage-confirmed
+```
+
+Live questions send the current text and bounded prior context (recent turns,
+excerpts, related history, memory and task status) to ChatGPT. Use a new
+store and fictional data for the pilot. Reopen the same directory to resume.
+`Ctrl-C` cancels a turn. After a stop, inspect `/history`; `/resolve N` marks
+an unanswered input uncertain without resending it. There is no fallback.
 
 ## Run the delegation demo and tests
 
@@ -45,7 +79,7 @@ node demo.mjs
 node --test
 ```
 
-No package install, network access or model account is needed. A fictional
+The demo and tests need no install, network access or model account. A fictional
 shop charges shipping on an order that should ship free. The project brain
 assigns the bug, an implementer proposes a new threshold, and a reviewer
 checks totals just below, at and above it. The owner declines the change

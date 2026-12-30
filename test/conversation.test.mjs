@@ -242,6 +242,52 @@ test('a pre-existing journal and a multi-page backlog can be followed without ga
   assert.equal(chat.sync().filter(c => c.event).length, 1);
 });
 
+test('explicit recovery closes only an unanswered input and fences a late responder', async t => {
+  const db = fixture(t);
+  const a = db.chat();
+  const b = db.chat();
+  const inFlight = a.send('lost', 'What is the schedule?', ok);
+  const reply = b.resolve(1);
+  assert.equal(reply.role, 'stop');
+  assert.equal(reply.text, 'uncertain');
+  await assert.rejects(inFlight, /stale response/);
+  assert.throws(() => a.resolve(1), /No unanswered/);
+  assert.throws(() => a.resolve(2), /No unanswered/);
+  db.restart();
+  const next = db.chat();
+  assert.deepEqual(next.unanswered(), []);
+  assert.deepEqual((await next.send('lost', 'What is the schedule?', ok)).reply, reply);
+  assert.equal(next.history().length, 2);
+});
+
+test('a new question recalls archived text and older cited memories, not erased or superseded data', async t => {
+  const db = fixture(t);
+  const chat = db.chat();
+  await chat.send('original', 'The zeppelin docks at Rose Pier.', ok);
+  const fact = chat.remember('fact', 1, 'Zeppelin berth: rose');
+  for (let i = 0; i < 16; i++) {
+    const { message } = await chat.send(`msg-${i}`, `Packing list ${i}`, ok);
+    chat.remember('fact', message.seq, `Box ${i}`);
+  }
+  assert.doesNotMatch(JSON.stringify(chat.context()), /zeppelin/i);
+  db.restart();
+  const next = db.chat();
+  const ask = async id => {
+    let seen;
+    await next.send(id, 'Where is the zeppelin?', snapshot => { seen = snapshot; return 'Noted.'; });
+    return seen;
+  };
+  const first = await ask('ask');
+  assert.equal(first.memories.length, 12);
+  assert.equal(first.memories[0].id, fact.id);
+  assert.equal(first.recall[0].seq, 1);
+  next.correct(fact.id, 'fact', 1, 'Zeppelin berth: Rose Pier');
+  assert.equal((await ask('again')).memories[0].text, 'Zeppelin berth: Rose Pier');
+  next.erase(1);
+  const after = await ask('after');
+  assert.doesNotMatch(JSON.stringify(after), /rose/i);
+});
+
 test('terminal on disk: restart, find a compacted source and decline an offline review', t => {
   const db = fixture(t);
   const run = lines => execFileSync(process.execPath, ['chat.mjs', db.dir], {
