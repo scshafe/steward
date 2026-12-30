@@ -9,6 +9,7 @@ final class SessionReplica {
         let connection: Connection
         let attention: Bool
         let historyVisible: Bool
+        let behind: Bool
         let events: [Event]
         let provisional: Set<Int>
         let anchor: Int?
@@ -37,7 +38,8 @@ final class SessionReplica {
 
         var valid: Bool {
             guard format == 2, epoch >= 0, advertisedHead >= timeline.cursor, timeline.valid,
-                  latestErasure >= 0, latestErasure <= advertisedHead,
+                  latestErasure <= advertisedHead,
+                  latestErasure > timeline.cursor || latestErasure == timeline.lastErasure,
                   epoch > 0 || (advertisedHead == 0 && receipts.isEmpty),
                   receipts.dropLast().allSatisfy({ $0.status.final }) else { return false }
             if let handoffDigest {
@@ -98,7 +100,8 @@ final class SessionReplica {
     func presentation(in window: String) -> Presentation {
         Presentation(connection: connection, attention: fault != nil || image.pending?.status == .unknown
                      || (connection == .connected && (!writerReady || !visible)),
-                     historyVisible: visible, events: visible ? image.timeline.events : [],
+                     historyVisible: visible, behind: cursor < image.advertisedHead,
+                     events: visible ? image.timeline.events : [],
                      provisional: visible ? image.timeline.provisional : [],
                      anchor: visible ? image.timeline.anchor(in: window) : nil,
                      draft: draft, receipts: image.receipts,
@@ -205,13 +208,13 @@ final class SessionReplica {
                     // or advance the history cursor to an unseen high-water mark.
                     guard page.changes.isEmpty, page.rejectedText == nil else { throw ReplicaError.invalidHistory }
                 } else {
-                    for change in page.changes {
-                        if case .erase = change.body {
-                            guard change.sequence <= (page.latestErasure ?? page.head) else { throw ReplicaError.invalidHistory }
-                            next.latestErasure = max(next.latestErasure, change.sequence)
-                        }
-                    }
                     try next.timeline.apply(page.changes, through: page.head)
+                    if page.latestErasure == nil {
+                        next.latestErasure = max(next.latestErasure, next.timeline.lastErasure)
+                    }
+                }
+                guard next.latestErasure > next.timeline.cursor || next.latestErasure == next.timeline.lastErasure else {
+                    throw ReplicaError.invalidHistory
                 }
                 try Self.applyReceipt(page, requested: read.lookup, to: &next)
                 next.epoch = page.epoch

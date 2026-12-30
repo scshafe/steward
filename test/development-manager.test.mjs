@@ -111,7 +111,7 @@ test('only a boolean v2 composing request can acquire authority; rollback always
 test('both protocol versions deliver large Unicode and JSON-escaped events in bounded complete pages', t => {
   const host = create(scratch(t));
   const view = attach(host);
-  for (const text of ['🪁'.repeat(16001), '\ud800', '\udc00', 'a'.repeat(32001)]) {
+  for (const text of ['🪁'.repeat(16001), '\ud800', '\udc00', 'a'.repeat(32001), ' \u0085\uFEFF\u3000']) {
     assert.throws(() => view.submit({ ...message(view), text }), /Invalid admission/);
   }
   const texts = ['風'.repeat(24000), '🪁'.repeat(16000), ...Array(5).fill('A' + '\u0001'.repeat(31999))];

@@ -69,6 +69,20 @@ final class DevelopmentTests: XCTestCase {
         XCTAssertEqual(session.draft, "Unsent")
     }
 
+    func testCapturedDeskCannotActOnOldRowsOrOverwriteAfterReplacement() throws {
+        var session = try Conversation(exercise: DevelopmentExercise())
+        var captured = session
+        let row = try XCTUnwrap(captured.events.last)
+        session.simulate(.reloadReader)
+        session.simulate(.tick)
+        session.draft = "New version"
+        XCTAssertNil(captured.source(for: row))
+        XCTAssertFalse(captured.startDraft(from: row))
+        captured.draft = "Late update"
+        session.simulate(.reloadReader)
+        XCTAssertEqual(session.draft, "New version")
+    }
+
     func testExplicitRefusalRecoveryThroughDeskDoesNotRepeatOrOverwrite() throws {
         var session = try Conversation(exercise: DevelopmentExercise())
         session.simulate(.rejectNext)

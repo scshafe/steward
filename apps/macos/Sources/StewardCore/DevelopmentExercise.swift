@@ -8,7 +8,20 @@ public struct DevelopmentExercise {
         case recover(UUID)
     }
 
-    private final class Checkpoint { var bytes: Data? }
+    private final class Checkpoint {
+        var bytes: Data?
+        private var owner = UUID()
+
+        func open(_ stream: SessionStream) throws -> SessionReplica {
+            let lease = UUID()
+            let replica = try SessionReplica(stream: stream, restoring: bytes) { [self] data in
+                guard owner == lease else { throw ReplicaError.checkpoint }
+                bytes = data
+            }
+            owner = lease
+            return replica
+        }
+    }
     private let checkpoint: Checkpoint
     private let host: FictionalHost
     private let writer: FictionalHost.Writer
@@ -32,7 +45,9 @@ public struct DevelopmentExercise {
         switch view.connection {
         case .offline: return "Offline · returning in \(offlineTicks)"
         case .reconnecting: return "Reconnecting…"
-        case .connected: return hidden ? "Connected · history hidden" : "Connected · simulated"
+        case .connected:
+            if hidden { return "Connected · history hidden" }
+            return view.behind ? "Connected · catching up" : "Connected · simulated"
         }
     }
     public var receipt: String {
@@ -68,7 +83,7 @@ public struct DevelopmentExercise {
 
         Input is literal. No model, command, file or network access. Quitting clears this lab.
         """))
-        let client = try SessionReplica(stream: host.stream) { checkpoint.bytes = $0 }
+        let client = try checkpoint.open(host.stream)
         self.host = host
         self.writer = writer
         self.checkpoint = checkpoint
@@ -79,7 +94,7 @@ public struct DevelopmentExercise {
     }
 
     mutating func edit(_ text: String) {
-        guard !stopped, text != view.draft.text else { return }
+        guard !stopped, !text.utf8.elementsEqual(view.draft.text.utf8) else { return }
         do { try client.edit(text, replacing: view.draft.version) } catch { stopped = true }
         refresh()
     }
@@ -130,9 +145,10 @@ public struct DevelopmentExercise {
                 offlineTicks = 0
                 pendingPage = try client.requestRead()
             case .reloadReader:
-                guard let bytes = checkpoint.bytes else { throw ReplicaError.checkpoint }
+                guard checkpoint.bytes != nil else { throw ReplicaError.checkpoint }
+                client.expireHistoryAccess()
                 client.disconnect()
-                client = try SessionReplica(stream: host.stream, restoring: bytes) { [checkpoint] in checkpoint.bytes = $0 }
+                client = try checkpoint.open(host.stream)
                 pendingPage = offlineTicks == 0 ? try client.requestRead() : nil
             case .toggleHistory:
                 host.grant = historyWithheld ? .allowOffline : .withheld

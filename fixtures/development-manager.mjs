@@ -115,7 +115,8 @@ export function openDevelopmentFixture(directory, { create = false, handoff = nu
           connected();
           check(!held && composer === channel, 'Read-only channel');
           const admission = operation(input, stream);
-          check(typeof text === 'string' && text.isWellFormed() && text.trim() && text.length <= 32000, 'Invalid admission');
+          check(typeof text === 'string' && text.length <= 32000 && text.isWellFormed()
+            && /[^\p{White_Space}\uFEFF]/u.test(text), 'Invalid admission');
           return transaction(db, () => {
             const old = lookup(admission.id);
             if (old) {

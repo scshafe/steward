@@ -19,6 +19,7 @@ final class BoundaryTests: XCTestCase {
             let view = client.presentation(in: "desk")
             XCTAssertEqual(client.cursor, 1 + page * 4)
             XCTAssertEqual(view.draft.text, "Unsent")
+            XCTAssertTrue(view.behind)
             XCTAssertFalse(view.canSubmit, "never submit against a lagging head")
             XCTAssertEqual(view.historyVisible, page >= 2)
             if page >= 2 {
@@ -55,6 +56,25 @@ final class BoundaryTests: XCTestCase {
         host.grant = .currentConnection
         try catchUp(client) { try host.read($0) }
         XCTAssertEqual(client.presentation(in: "desk").events.map(\.source), ["Keep"])
+    }
+
+    func testRegressedOrUnfulfilledErasureWatermarkStopsDisclosure() throws {
+        let host = FictionalHost()
+        host.publish(.insert(.owner, time: "09:00", text: "First"))
+        host.publish(.erase(1))
+        for contradict in [true, false] {
+            let client = try ScratchCheckpoint().open(host.stream, fresh: true)
+            let first = try XCTUnwrap(client.requestRead())
+            let second = try XCTUnwrap(client.receive(host.read(first, limit: 1)))
+            let falseChange = Change(sequence: 2, identity: host.changes[1].identity,
+                                     body: .insert(.answer, time: "09:01", text: "Not an erasure"))
+            let bad = ReplayPage(requestID: second.id, stream: host.stream, epoch: 1, head: 2,
+                                 changes: [falseChange], receipt: nil, grant: .allowOffline, writerReady: true,
+                                 latestErasure: contradict ? 2 : 0)
+            assertReplicaError(.invalidHistory, try client.receive(bad))
+            XCTAssertEqual(client.cursor, 1)
+            XCTAssertFalse(client.presentation(in: "desk").historyVisible)
+        }
     }
 
     func testAllHistoricalChangeKindsCanRepeatAfterErasureAndRestartButCannotChange() throws {
@@ -173,6 +193,8 @@ final class BoundaryTests: XCTestCase {
         try client.edit(large, replacing: 0)
         assertReplicaError(.blocked, try client.handOff(version: 1))
         XCTAssertEqual(client.draft.text, large)
+        try client.edit(" \u{0085}\u{FEFF}\u{3000}", replacing: 1)
+        assertReplicaError(.blocked, try client.handOff(version: 2))
         XCTAssertTrue(client.presentation(in: "desk").receipts.isEmpty)
     }
 }

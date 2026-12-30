@@ -3,7 +3,7 @@
 // No profile argument, session import, prompt input or unsandboxed fallback.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { closeSync, mkdtempSync, openSync, realpathSync, rmSync } from 'node:fs';
+import { closeSync, lstatSync, mkdtempSync, openSync, realpathSync, rmSync } from 'node:fs';
 import { basename, isAbsolute } from 'node:path';
 
 const [modules] = process.argv.slice(2);
@@ -16,6 +16,7 @@ const libraries = ['ld-linux-x86-64.so.2', 'libc.so.6', 'libdl.so.2', 'libstdc++
 const scratch = mkdtempSync('/tmp/kite-sdk-');
 try {
   for (const phase of ['seed', 'resume', 'inspect']) {
+    if (phase !== 'seed') assert(lstatSync(`${scratch}/original.jsonl`).isFile());
     const fd = openSync(program, 'r');
     const result = spawnSync('/usr/bin/bwrap', [
       '--unshare-all', '--unshare-user', '--disable-userns', '--unshare-net', '--die-with-parent', '--new-session',
@@ -23,7 +24,9 @@ try {
       ...libraries.flatMap(name => ['--ro-bind', realpathSync(`/usr/lib/${name}`), `/usr/lib/${name}`]),
       '--symlink', 'usr/lib', '/lib64', '--ro-bind', process.execPath, '/node',
       '--ro-bind', realpathSync(modules), '/runtime/node_modules', '--ro-bind-data', '3', '/runtime/check.mjs',
-      '--bind', scratch, '/lab', '--chdir', '/lab', '--remount-ro', '/', '--', '/node', '--permission',
+      '--bind', scratch, '/lab',
+      ...(phase === 'seed' ? [] : ['--ro-bind', `${scratch}/original.jsonl`, '/lab/original.jsonl']),
+      '--chdir', '/lab', '--remount-ro', '/', '--', '/node', '--permission',
       '--allow-fs-read=/runtime', '--allow-fs-read=/lab', '--allow-fs-write=/lab', '/runtime/check.mjs', phase,
     ], { env: {}, cwd: '/', stdio: ['ignore', 'pipe', 'pipe', fd], timeout: 30000, maxBuffer: 4096 });
     closeSync(fd);

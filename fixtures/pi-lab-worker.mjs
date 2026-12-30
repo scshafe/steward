@@ -58,9 +58,11 @@ async function run() {
   if (phase === 'seed') db.exec(`CREATE TABLE owner(id INTEGER PRIMARY KEY, epoch INTEGER, clean INTEGER, checkpoint TEXT);
     INSERT INTO owner VALUES(1,0,1,NULL);
     CREATE TABLE operations(id TEXT PRIMARY KEY, epoch INTEGER, outcome TEXT);
-    CREATE UNIQUE INDEX single_pending ON operations(outcome) WHERE outcome='admitted';`);
+    CREATE UNIQUE INDEX single_pending ON operations(outcome) WHERE outcome='admitted';
+    CREATE TABLE events(seq INTEGER PRIMARY KEY, operation TEXT REFERENCES operations(id), kind TEXT, text TEXT);`);
   const owner = () => db.prepare('SELECT * FROM owner WHERE id=1').get();
   const operations = () => db.prepare('SELECT outcome FROM operations ORDER BY rowid').all().map(r => r.outcome);
+  const readAfter = after => db.prepare('SELECT * FROM events WHERE seq>? ORDER BY seq').all(after);
   const activate = () => assert.equal(db.prepare(`UPDATE owner SET clean=0, epoch=epoch+1 WHERE clean=1
     AND NOT EXISTS(SELECT 1 FROM operations WHERE outcome='admitted')`).run().changes, 1);
   if (phase === 'inspect') {
@@ -70,6 +72,8 @@ async function run() {
     assert.deepEqual(operations(), ['completed', 'completed', 'admitted']);
     assert.equal(owner().epoch, 2);
     assert.equal(owner().clean, 0);
+    assert.deepEqual(readAfter(0).filter(e => ['stop', 'error'].includes(e.kind)).map(e => [e.operation, e.kind]),
+      [['first', 'stop'], ['second', 'stop'], ['uncertain', 'error']]);
     db.close(); lock.close();
     return;
   }
@@ -88,13 +92,15 @@ async function run() {
     models: [{ id: 'paper', reasoning: true }], tokensPerSecond: 10000, tokenSize: { min: 2, max: 2 } });
   const model = fake.getModel();
   const select = (provider, id) => provider === model.provider && id === model.id ? model : undefined;
-  let calls = 0, authorized = null;
+  let calls = 0, authorized = null, publishing = null;
   const runtime = {
     getModel: select, getPhysicalModel: select, getAvailableSnapshot: () => [model],
     hasConfiguredAuth: provider => provider === model.provider, isUsingOAuth: () => false,
     streamSimple(selected, context, options) {
       calls++;
       assert(authorized && selected.id === model.id && selected.provider === model.provider);
+      assert.equal(owner().epoch, epoch);
+      assert.equal(db.prepare(`SELECT outcome FROM operations WHERE id=? AND epoch=?`).get(publishing, epoch)?.outcome, 'admitted');
       assert.equal(options.maxRetries, 0);
       assert.equal(ai.contentText(context.messages.at(-1).content), authorized);
       authorized = null; // one use, before fake inference
@@ -125,7 +131,7 @@ async function run() {
   } else {
     stage = 'preflight';
     manifest = JSON.parse(checkpoint);
-    const bytes = readFileSync(source, 'utf8');
+    const bytes = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(readFileSync(source));
     const entries = preflight(bytes, manifest);
     for (const bad of [undefined, '', bytes.slice(0, -1), bytes + 'invalid\n',
       bytes.replace('Inactive fork', 'Changed fork'), ...[1, 2, 4].map(v => bytes.replace('"version":3', `"version":${v}`))]) {
@@ -141,8 +147,19 @@ async function run() {
     assert.equal(manager.getLeafId(), entries.at(-1).id);
     assert.notEqual(manager.getLeafId(), manifest.leaf, 'a naive reopen must select the wrong leaf here');
     assert.notEqual(snapshot(manager).context, manifest.context);
-    manager.branch(manifest.leaf);
-    for (const [key, value] of Object.entries(snapshot(manager))) assert.equal(value, manifest[key]);
+    assert.equal(manager.buildSessionContext().thinkingLevel, 'low');
+    const match = expected => {
+      manager.branch(expected.leaf);
+      for (const [key, value] of Object.entries(snapshot(manager))) assert.equal(value, expected[key]);
+    };
+    assert.throws(() => match({ ...manifest, leaf: entries.at(-1).id })); // valid but wrong branch
+    match(manifest);
+    const restored = manager.buildSessionContext();
+    assert.deepEqual(restored.model, { provider: model.provider, modelId: model.id });
+    assert.equal(restored.thinkingLevel, 'high');
+    assert.deepEqual(ai.getCurrentTools(restored.messages), [ai.toToolDeclaration(tool)]);
+    assert(ai.getCurrentSystemPrompt(restored.messages).includes(policy));
+    assert.equal(digest(readAfter(0)), manifest.events);
     assert.equal(readFileSync(copy, 'utf8'), bytes);
     assert.deepEqual(operations(), ['completed']);
     assert.throws(() => admit('first', epoch)); // rollback cannot execute prior work
@@ -163,36 +180,42 @@ async function run() {
     assert.equal(digest(session.messages), digest(manager.buildSessionContext().messages));
     assert.equal(snapshot(manager).entries, manifest.entries);
   }
-  const timeline = [];
-  let forbidden = 0;
-  const detached = { current: false };
+  const after = readAfter(0).at(-1)?.seq ?? 0;
+  const publish = (kind, text = null) => {
+    assert(publishing);
+    db.prepare('INSERT INTO events(operation,kind,text) VALUES(?,?,?)').run(publishing, kind, text);
+  };
+  let forbidden = 0, prefix = null;
   const reader = version => {
     assert([1, 2].includes(version));
     let attached = true;
-    return { read(after) { assert(attached); return timeline.slice(after); }, close() { attached = false; } };
+    return { read(cursor) { assert(attached); return readAfter(cursor); }, close() { attached = false; } };
   };
   const first = reader(2);
   const unsubscribe = session.subscribe(event => {
     if (event.type.startsWith('tool_execution') || event.type.startsWith('auto_retry')) forbidden++;
     if (event.type === 'message_update' && event.assistantMessageEvent.type === 'text_delta') {
-      timeline.push({ kind: 'delta', text: event.assistantMessageEvent.delta });
-      if (!detached.current) { first.close(); detached.current = true; }
+      publish('delta', event.assistantMessageEvent.delta);
+      if (!prefix) { prefix = first.read(after); first.close(); }
     }
     if (event.type === 'message_end' && event.message.role === 'assistant') {
-      timeline.push({ kind: event.message.stopReason, text: ai.contentText(event.message.content) });
+      publish(event.message.stopReason, ai.contentText(event.message.content));
     }
-    if (event.type === 'agent_settled') timeline.push({ kind: 'idle' });
+    if (event.type === 'agent_settled') publish('idle');
   });
   const runFresh = async (id, text, failure = false) => {
     assert(!session.isStreaming && !authorized);
     admit(id, epoch);
     assert.throws(() => admit('concurrent', epoch));
+    publishing = id;
     authorized = text;
     const before = calls;
     fake.setResponses([failure ? ai.fauxAssistantMessage('', { stopReason: 'error', errorMessage: 'Synthetic 503' })
       : ai.fauxAssistantMessage('Two paper kites.')]);
     await session.prompt(text, { expandPromptTemplates: false });
     await session.waitForIdle();
+    publishing = null;
+    const timeline = readAfter(after).filter(event => event.operation === id);
     assert.equal(calls, before + 1);
     assert.equal(fake.state.callCount, calls);
     assert.equal(forbidden, 0);
@@ -207,13 +230,14 @@ async function run() {
   stage = 'fresh';
   await runFresh(phase === 'seed' ? 'first' : 'second', phase === 'seed' ? 'Count sample kites.' : 'Count the new sample.');
   stage = 'reader';
-  assert(detached.current);
+  assert.equal(prefix.length, 1);
   assert.throws(() => first.read(0));
   assert.throws(() => reader(3));
   const rollback = reader(1);
-  const recovered = rollback.read(0);
+  const recovered = prefix.concat(rollback.read(prefix.at(-1).seq));
+  assert(recovered.length > 3 && recovered.every((event, i) => event.seq === after + i + 1));
   assert.equal(recovered.filter(e => e.kind === 'delta').map(e => e.text).join(''), recovered.at(-2).text);
-  assert.deepEqual(rollback.read(recovered.length), []);
+  assert.deepEqual(rollback.read(recovered.at(-1).seq), []);
   assert.equal(calls, 1);
   assert.equal(session.sessionManager, manager);
   assert.equal(session.modelRuntime, runtime);
@@ -236,7 +260,8 @@ async function run() {
     const bytes = readFileSync(manager.getSessionFile(), 'utf8');
     manager.branch(selected); // deliberately no append after changing the active path
     assert.equal(readFileSync(manager.getSessionFile(), 'utf8'), bytes);
-    const saved = { ...snapshot(manager), bytes: digest(bytes), effective: effectiveAtCheckpoint, sdk: pi.VERSION };
+    const saved = { ...snapshot(manager), bytes: digest(bytes), effective: effectiveAtCheckpoint,
+      events: digest(readAfter(0)), sdk: pi.VERSION };
     preflight(bytes, saved);
     writeFileSync(source, bytes, { flag: 'wx' });
     assert.equal(db.prepare('UPDATE owner SET checkpoint=?,clean=1 WHERE epoch=?').run(JSON.stringify(saved), epoch).changes, 1);

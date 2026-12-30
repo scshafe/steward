@@ -44,7 +44,7 @@ struct Submission: Encodable {
     let text: String
 
     static func permits(_ text: String) -> Bool {
-        text.utf16.count <= 32_000 && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        text.utf16.count <= 32_000 && text.unicodeScalars.contains { !$0.properties.isWhitespace && $0.value != 0xFEFF }
     }
 }
 
@@ -127,6 +127,7 @@ private struct CachedRow: Codable {
 struct Timeline: Codable {
     private var identities: [UUID] = []
     private var fingerprints: [Data] = []
+    private(set) var lastErasure = 0
     private var rows: [CachedRow] = []
     private var anchors: [String: Int] = [:]
     var cursor: Int { identities.count }
@@ -137,7 +138,8 @@ struct Timeline: Codable {
     var valid: Bool {
         let ids = rows.map(\.id)
         let present = Set(ids)
-        return fingerprints.count == cursor && fingerprints.allSatisfy { $0.count == 32 }
+        return lastErasure >= 0 && lastErasure <= cursor
+            && fingerprints.count == cursor && fingerprints.allSatisfy { $0.count == 32 }
             && Set(identities).count == cursor && present.count == ids.count
             && ids == ids.sorted() && ids.allSatisfy { $0 > 0 && $0 <= cursor }
             && anchors.values.allSatisfy(present.contains)
@@ -180,6 +182,7 @@ struct Timeline: Codable {
             case let .erase(id):
                 guard let index = rows.firstIndex(where: { $0.id == id }) else { throw ReplicaError.invalidHistory }
                 rows.remove(at: index)
+                lastErasure = change.sequence
                 // Prefer the preceding survivor, then the first successor,
                 // then no anchor. No other reader is moved to the tail.
                 let fallback = index > 0 ? rows[index - 1].id : rows.first?.id
