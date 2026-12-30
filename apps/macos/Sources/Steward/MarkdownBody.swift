@@ -10,11 +10,12 @@ func copyText(_ source: String) {
 }
 
 struct CopyButton: View {
-    let source: String
+    let source: () -> String?
     @State private var copied = false
     var body: some View {
         Button {
-            copyText(source)
+            guard let text = source() else { return }
+            copyText(text)
             copied = true
         } label: {
             Image(systemName: copied ? "checkmark" : "doc.on.doc")
@@ -32,6 +33,7 @@ struct CopyButton: View {
 struct MarkdownBody: View {
     let blocks: [Block]
     let size: CGFloat
+    let canCopy: () -> Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -50,7 +52,7 @@ struct MarkdownBody: View {
                         inline(text)
                     }
                 case let .code(language, body):
-                    CodeBlock(language: language, source: body, size: size)
+                    CodeBlock(language: language, source: body, size: size, canCopy: canCopy)
                 case let .table(rows):
                     table(rows)
                 }
@@ -86,6 +88,7 @@ private struct CodeBlock: View {
     let language: String
     let source: String
     let size: CGFloat
+    let canCopy: () -> Bool
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
@@ -93,7 +96,7 @@ private struct CodeBlock: View {
             HStack {
                 Text(language.isEmpty ? "CODE" : language.uppercased()).font(.caption.bold()).tracking(1)
                 Spacer()
-                CopyButton(source: source)
+                CopyButton(source: { canCopy() ? source : nil })
             }.foregroundStyle(.secondary).padding(.horizontal, 14).padding(.vertical, 9)
             Divider()
             ScrollView(.horizontal) {

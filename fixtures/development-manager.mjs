@@ -21,6 +21,16 @@ function check(ok, reason) { if (!ok) throw new Error(reason); }
 const uuid = value => typeof value === 'string' && /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value);
 const position = value => Number.isSafeInteger(value) && value >= 0;
 
+// Both protocol versions count encoded bytes including the frame's LF. Two
+// worst-case escaped UTF-16 strings (owner + refused draft) fit together.
+export const frameBytes = 512 * 1024;
+function operation(value, stream) {
+  check(value && uuid(value.id) && equal(value.stream, stream) && position(value.epoch) && value.epoch > 0
+    && position(value.head) && position(value.draftVersion) && value.draftVersion > 0
+    && Object.keys(value).length === 5, 'Invalid admission');
+  return { id: value.id.toUpperCase(), stream, epoch: value.epoch, head: value.head, draftVersion: value.draftVersion };
+}
+
 export function openDevelopmentFixture(directory, { create = false, handoff = null } = {}) {
   check(!create || equal(handoff, sample), 'Unverified fictional handoff');
   const root = lstatSync(directory);
@@ -36,7 +46,8 @@ export function openDevelopmentFixture(directory, { create = false, handoff = nu
     db = new DatabaseSync(file);
     db.exec('PRAGMA synchronous=FULL; PRAGMA trusted_schema=OFF');
     if (create) transaction(db, () => {
-      db.exec(`CREATE TABLE binding(id INTEGER PRIMARY KEY CHECK(id=1), stream TEXT, manifest TEXT, epoch INTEGER, clean INTEGER) STRICT;
+      db.exec(`PRAGMA user_version=2;
+        CREATE TABLE binding(id INTEGER PRIMARY KEY CHECK(id=1), stream TEXT, manifest TEXT, epoch INTEGER, clean INTEGER) STRICT;
         CREATE TABLE operations(id TEXT PRIMARY KEY, admission TEXT, body TEXT, phase TEXT, step INTEGER) STRICT;
         CREATE UNIQUE INDEX one_run ON operations(phase) WHERE phase='accepted';
         CREATE TABLE events(seq INTEGER PRIMARY KEY, identity TEXT UNIQUE, payload TEXT) STRICT;`);
@@ -45,6 +56,8 @@ export function openDevelopmentFixture(directory, { create = false, handoff = nu
       const stream = { domain: id(), session: sample.session, branch: id(), incarnation: id() };
       db.prepare('INSERT INTO binding VALUES(1,?,?,0,1)').run(JSON.stringify(stream), JSON.stringify(sample));
     });
+    // Never silently adopt rows written before canonical operation keys.
+    check(db.prepare('PRAGMA user_version').get().user_version === 2, 'Incompatible fixture');
     const binding = db.prepare('SELECT * FROM binding WHERE id=1').get();
     check(equal(JSON.parse(binding.manifest), sample), 'Not a fictional workspace');
     const stream = Object.freeze(JSON.parse(binding.stream));
@@ -64,6 +77,7 @@ export function openDevelopmentFixture(directory, { create = false, handoff = nu
 
     function connect({ version, submit = false }) {
       check(!closed && [1, 2].includes(version), 'Incompatible reader');
+      check(typeof submit === 'boolean' && (!submit || version === 2), 'Invalid composing capability');
       // In-process fake channel capability, not authentication. Explicit
       // acquisition only. Reconnecting a reader cannot acquire control.
       const channel = {};
@@ -80,19 +94,29 @@ export function openDevelopmentFixture(directory, { create = false, handoff = nu
           connected();
           check(uuid(request.id) && equal(request.stream, stream) && position(request.after) && request.after <= head()
             && Number.isInteger(limit) && limit > 0 && limit <= 50, 'Invalid read');
-          const match = request.lookup && lookup(request.lookup.id);
-          if (match) check(equal(JSON.parse(match.admission), request.lookup), 'Wrong operation');
-          const changes = db.prepare('SELECT * FROM events WHERE seq>? ORDER BY seq LIMIT ?').all(request.after, limit)
-            .map(row => ({ sequence: row.seq, identity: row.identity, body: JSON.parse(row.payload) }));
-          return { version, requestID: request.id, stream, epoch, head: head(), changes,
-            receipt: match ? receipt(match) : null, writerReady: !held, busy: !!running(), maySubmit: composer === channel };
+          const key = request.lookup == null ? null : operation(request.lookup, stream);
+          const match = key && lookup(key.id);
+          if (match) check(equal(JSON.parse(match.admission), key), 'Wrong operation');
+          const page = { version, requestID: request.id, stream, epoch, head: head(), latestErasure: 0, changes: [],
+            receipt: match ? receipt(match) : null, rejectedText: match?.phase === 'rejected' ? match.body : null,
+            writerReady: !held, busy: !!running(), maySubmit: composer === channel };
+          let bytes = Buffer.byteLength(JSON.stringify(page)) + 1;
+          const rows = db.prepare('SELECT * FROM events WHERE seq>? ORDER BY seq LIMIT ?').iterate(request.after, limit);
+          for (const row of rows) {
+            const item = { sequence: row.seq, identity: row.identity, body: JSON.parse(row.payload) };
+            bytes += Buffer.byteLength(JSON.stringify(item)) + (page.changes.length ? 1 : 0);
+            if (bytes > frameBytes) break;
+            page.changes.push(item);
+          }
+          check(page.changes.length || request.after === page.head, 'Oversized event');
+          return page;
         },
-        submit({ admission, text }) {
+        submit({ admission: input, text }) {
           connected();
           check(!held && composer === channel, 'Read-only channel');
-          check(admission && uuid(admission.id) && equal(admission.stream, stream) && position(admission.epoch)
-            && position(admission.head) && position(admission.draftVersion) && admission.draftVersion > 0
-            && typeof text === 'string' && text.trim() && text.length <= 32000, 'Invalid admission');
+          const admission = operation(input, stream);
+          check(typeof text === 'string' && text.length <= 32000 && text.isWellFormed()
+            && /[^\p{White_Space}\uFEFF]/u.test(text), 'Invalid admission');
           return transaction(db, () => {
             const old = lookup(admission.id);
             if (old) {

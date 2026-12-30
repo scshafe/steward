@@ -12,7 +12,7 @@ final class DevelopmentTests: XCTestCase {
         desk.sessions[i].simulate(.dropNextAck)
         desk.sessions[i].postDemo(at: "09:00")
         XCTAssertEqual(desk.sessions[i].exercise?.offline, true)
-        XCTAssertEqual(desk.sessions[i].exercise?.calls, 1)
+        XCTAssertEqual(desk.sessions[i].exercise?.confirmedRuns, 0, "lost acknowledgements disclose no run count")
         desk.sessions[i].draft = "B, not ready"
         XCTAssertFalse(desk.sessions[i].canPost)
         desk.sessions[i].postDemo(at: "09:01")
@@ -27,7 +27,7 @@ final class DevelopmentTests: XCTestCase {
         XCTAssertFalse(desk.needsTick)
         for mode in Mode.allCases {
             desk.sessions[i].mode = mode
-            XCTAssertEqual(desk.sessions[i].exercise?.calls, 1)
+            XCTAssertEqual(desk.sessions[i].exercise?.confirmedRuns, 1)
             XCTAssertEqual(desk.sessions[i].exercise?.view.receipts.last?.status, .settled)
             XCTAssertEqual(desk.sessions[i].activity.last?.source, "2 sample checks passed")
             XCTAssertEqual(desk.sessions[i].events.filter { $0.kind == .owner }.count, 1)
@@ -43,9 +43,16 @@ final class DevelopmentTests: XCTestCase {
         session.simulate(.tick)
         let tool = try XCTUnwrap(session.activity.last)
         XCTAssertTrue(try XCTUnwrap(session.exercise).provisional.contains(tool.id))
+        XCTAssertEqual(session.outputStatus(tool), "Provisional")
+        let captured = try XCTUnwrap(session.events.first { $0.kind == .owner })
+        XCTAssertEqual(session.source(for: captured), captured.source)
         session.reveal(tool)
-        session.draft = "Unsent"
         session.simulate(.toggleHistory)
+        XCTAssertNil(session.source(for: captured))
+        XCTAssertFalse(session.startDraft(from: captured))
+        XCTAssertFalse(session.startDraft(captured.source))
+        XCTAssertTrue(session.draft.isEmpty)
+        session.draft = "Unsent"
         for _ in 0..<7 { session.simulate(.tick) }
         XCTAssertFalse(session.matches("Unique wind sample"))
         XCTAssertTrue(session.activity.isEmpty && session.events.isEmpty && session.expanded.isEmpty)
@@ -55,9 +62,43 @@ final class DevelopmentTests: XCTestCase {
         session.simulate(.toggleHistory)
         for _ in 0..<5 { session.simulate(.tick) }
         XCTAssertEqual(session.anchor, tool.id)
+        XCTAssertNil(session.source(for: tool), "a stale provisional callback cannot copy a replaced row")
+        XCTAssertEqual(session.outputStatus(try XCTUnwrap(session.activity.last)), "Final")
         XCTAssertTrue(session.matches("Unique wind sample"))
         XCTAssertTrue(session.canPost)
         XCTAssertEqual(session.draft, "Unsent")
+    }
+
+    func testCapturedDeskCannotActOnOldRowsOrOverwriteAfterReplacement() throws {
+        var session = try Conversation(exercise: DevelopmentExercise())
+        var captured = session
+        let row = try XCTUnwrap(captured.events.last)
+        session.simulate(.reloadReader)
+        session.simulate(.tick)
+        session.draft = "New version"
+        XCTAssertNil(captured.source(for: row))
+        XCTAssertFalse(captured.startDraft(from: row))
+        captured.draft = "Late update"
+        session.simulate(.reloadReader)
+        XCTAssertEqual(session.draft, "New version")
+    }
+
+    func testExplicitRefusalRecoveryThroughDeskDoesNotRepeatOrOverwrite() throws {
+        var session = try Conversation(exercise: DevelopmentExercise())
+        session.simulate(.rejectNext)
+        session.draft = "Rejected sample"
+        session.postDemo(at: "09:00")
+        XCTAssertEqual(session.exercise?.view.receipts.last?.status, .rejected)
+        let id = try XCTUnwrap(session.exercise?.recoverable)
+        session.draft = "B"
+        session.simulate(.recover(id))
+        XCTAssertEqual(session.draft, "B")
+        session.draft = ""
+        session.simulate(.recover(id))
+        XCTAssertEqual(session.draft, "Rejected sample")
+        XCTAssertNil(session.exercise?.recoverable)
+        XCTAssertEqual(session.exercise?.confirmedRuns, 0)
+        XCTAssertTrue(session.canPost)
     }
 
     func testReaderCannotInferSendFromWorkerAndRevocationBlocksAdmission() throws {

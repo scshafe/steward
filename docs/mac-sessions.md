@@ -37,6 +37,10 @@ Recheck the selected release before integration.
   owns a persistent entry tree and current leaf, or can be in memory. Opening
   a session **file** is not joining the current process. Older files can be
   migrated when opened. Do not open live stores even as an inspection shortcut.
+  The [offline 1.12.0 reproduction](offline-pi.md) confirmed that `branch()`
+  can change the active leaf without appending anything. Reopening selected
+  the final stored entry instead. Require an independently bound active leaf,
+  explicit selection and full projected-context parity before any handoff.
   Resource discovery, extensions, tools and automatic behavior require explicit
   restriction. The SDK is not itself an isolation boundary.
 - RPC: a manager may own a **new** long-lived child, draining UTF-8 stdout on
@@ -106,8 +110,11 @@ network monitoring, timers, OS window restoration or a persistent host.
    increasing per-stream `seq`, stable `eventID`, type, version and safe payload.
    Include text deltas and replacements, complete messages, tool lifecycle,
    redactions, sharing changes, proposals, decisions, stops and effect updates.
-   Replay and tail share an ordered boundary so subscription can't miss events
-   between them. Backpressure slow clients independently of the child. Batch
+   Freeze the initial authorized head so continuous publication cannot starve
+   the window. Apply every page contiguously into the tail, requiring fresh
+   grants and a current revocation watermark covering the advertised head.
+   Withhold history while any known removal is outstanding. A lagging viewer
+   cannot submit. Backpressure slow clients independently of the child. Batch
    provisional deltas; preserve authoritative final records and gap detection.
 4. Atomically commit the new projection, tombstones and **last contiguous
    applied sequence** before acknowledging. Ignore known duplicate deliveries;

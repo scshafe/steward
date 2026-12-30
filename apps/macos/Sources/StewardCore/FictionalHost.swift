@@ -16,6 +16,8 @@ final class FictionalHost {
     private var unfenced: Writer?
     private var running: Admission?
     private var receipts: [UUID: Receipt] = [:]
+    private var refused: [UUID: String] = [:]
+    private var latestErasure = 0
     var grant = HistoryGrant.currentConnection
     var maySubmit = true
 
@@ -23,16 +25,20 @@ final class FictionalHost {
     @discardableResult func publish(_ body: Change.Body) -> Int {
         let seq = changes.count + 1
         changes.append(Change(sequence: seq, identity: UUID(), body: body))
+        if case .erase = body { latestErasure = seq }
         return seq
     }
 
     func read(_ request: ReadRequest, limit: Int = 4) throws -> ReplayPage {
         guard request.stream == stream else { throw ReplicaError.wrongStream }
         let receipt = request.lookup.flatMap { receipts[$0.id] }
+        if let receipt, receipt.admission != request.lookup { throw ReplicaError.invalidHistory }
+        let recovery = grant == .withheld ? nil : receipt.flatMap { refused[$0.admission.id] }
         let history = grant == .withheld ? [] : Array(changes.dropFirst(request.after).prefix(limit))
         return ReplayPage(requestID: request.id, stream: stream, epoch: epoch, head: changes.count,
                           changes: history, receipt: receipt, grant: grant, writerReady: active != nil,
-                          maySubmit: maySubmit, busy: running != nil)
+                          maySubmit: maySubmit, busy: running != nil, latestErasure: latestErasure,
+                          rejectedText: recovery)
     }
 
     func claim() throws -> Writer {
@@ -45,8 +51,14 @@ final class FictionalHost {
 
     func accept(_ message: Submission, from writer: Writer) throws {
         let entry = message.admission
-        guard maySubmit, grant != .withheld, active == writer, entry.epoch == epoch, entry.stream == stream,
-              entry.head == changes.count, running == nil, receipts[entry.id] == nil else {
+        guard active == writer, entry.stream == stream, receipts[entry.id] == nil,
+              Submission.permits(message.text) else { throw ReplicaError.blocked }
+        // Only the current controller can make a final, pre-execution denial.
+        // A stale writer, transport error or absent record cannot release a hold.
+        guard maySubmit, grant != .withheld, entry.epoch == epoch,
+              entry.head == changes.count, running == nil else {
+            receipts[entry.id] = Receipt(admission: entry, status: .rejected)
+            refused[entry.id] = message.text
             throw ReplicaError.blocked
         }
         running = entry

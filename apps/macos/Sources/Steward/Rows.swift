@@ -5,7 +5,7 @@ struct ChatRow: View {
     let event: StewardCore.Event
     @Binding var session: Conversation
     let size: CGFloat
-    let edit: (String) -> Void
+    let edit: (StewardCore.Event, Bool) -> Void
 
     var body: some View {
         switch event.kind {
@@ -28,7 +28,7 @@ struct ChatRow: View {
             VStack(alignment: .leading, spacing: 8) {
                 Label("Suggestion · \(event.title)", systemImage: "lightbulb").font(.headline)
                 Text(verbatim: event.source).font(.system(size: size - 1)).textSelection(.enabled)
-                Button("Draft a reply") { edit("Regarding “\(event.title)”: ") }
+                Button("Draft a reply") { edit(event, true) }
                     .disabled(!session.draft.isEmpty).controlSize(.small)
             }
             .frame(maxWidth: .infinity, alignment: .leading).padding(14)
@@ -54,16 +54,16 @@ struct ChatRow: View {
                 }
                 .help(source ? "Rendered view" : "Show Markdown source")
                 .accessibilityLabel(source ? "Rendered view" : "Show Markdown source")
-                Button { edit(event.source) } label: { Image(systemName: "square.and.pencil") }
+                Button { edit(event, false) } label: { Image(systemName: "square.and.pencil") }
                     .disabled(!session.draft.isEmpty)
                     .help(session.draft.isEmpty ? "Edit as new draft" : "Finish the current draft first")
                     .accessibilityLabel("Edit as new draft")
-                CopyButton(source: event.source)
+                CopyButton(source: { session.source(for: event) })
             }.buttonStyle(.plain).foregroundStyle(.secondary)
             if source {
                 Text(verbatim: event.source).font(.system(size: size - 2, design: .monospaced)).textSelection(.enabled)
             } else {
-                MarkdownBody(blocks: event.blocks, size: size)
+                MarkdownBody(blocks: event.blocks, size: size, canCopy: { session.source(for: event) != nil })
                 if event.hasMap { WalkCard(route: $session.route).padding(.top, 4) }
             }
         }
@@ -80,22 +80,22 @@ struct ChatRow: View {
 
 struct TerminalRow: View {
     let event: StewardCore.Event
-    let label: String
-    let route: Route
+    @Binding var session: Conversation
     let mono: CGFloat
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 10) {
                 Text(event.time).foregroundStyle(.secondary)
-                Text(label.uppercased()).bold()
+                Text(session.label(for: event).uppercased()).bold()
                     .foregroundStyle(event.kind == .proposal ? Color.orange : Color.tide)
+                if let status = session.outputStatus(event) { Text(status).font(.caption) }
                 if !event.title.isEmpty { Text(event.title).bold() }
                 Spacer()
-                CopyButton(source: event.source)
+                CopyButton(source: { session.source(for: event) })
             }
             Text(verbatim: event.source).textSelection(.enabled)
             if event.hasMap {
-                Text(verbatim: "[\(route.rawValue)] \(route.stops) · \(route.timing)").foregroundStyle(.secondary)
+                Text(verbatim: "[\(session.route.rawValue)] \(session.route.stops) · \(session.route.timing)").foregroundStyle(.secondary)
             }
         }.font(.system(size: mono, design: .monospaced))
     }
@@ -125,6 +125,7 @@ struct ExecutionFeed: View {
                                 Spacer(minLength: 4)
                                 Text(event.time).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                             }
+                            if let status = session.outputStatus(event) { Text(status).font(.caption) }
                             Text(verbatim: event.source).font(.system(size: mono, design: .monospaced))
                                 .textSelection(.enabled).lineSpacing(3)
                         }

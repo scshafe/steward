@@ -1,0 +1,5 @@
+module CReplayDigest [system] {
+    header "digest.h"
+    link "crypto"
+    export *
+}

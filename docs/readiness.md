@@ -6,8 +6,8 @@ approve a change of responsibility. A successful chat, test suite or review
 does not grant that approval.
 
 The [native Mac prototype](../apps/macos/README.md) is a separate, fictional
-UI study. The checks below concern the protocol, rehearsals and terminal, not
-a verified Mac build, reconnection service or deployment. Keep the known
+UI study. Native evidence applies only to the pinned revision below. Neither a
+reconnection service nor a deployment has been verified. Keep the known
 recovery and identity requirements in force for protected integration.
 
 ### Mac review boundary
@@ -15,22 +15,33 @@ recovery and identity requirements in force for protected integration.
 - [x] At `4c46bb8`, independent review agreed with the proposed distinction
   between a server-owned Pi runtime, a personal conversation and a reconnecting
   reader. Package and preview script review is not native execution evidence.
-- [ ] Verify an owner-visible Mac build, launch independent of the initiating
-  connection, keyboard behavior, layout, reading positions and accessibility.
-- [ ] Obtain the exact four independent M2 reports and reproduction steps,
-  link each regression to its reviewed revision and arrange a separate retest.
-  See the [limited development-session plan](development-session.md). New
-  implementation-side tests do not constitute resolution of unprovided findings.
-- [ ] Independently repeat the [M2 client rehearsal](../apps/macos/REHEARSAL.md)
-  and Linux Swift-to-Node replay. Simulated grants, status and writer controls
-  do not authenticate a host.
+- [x] **Native `c2cbf4465656be88a50ba2c810140f240bf2e110` only.** The
+  coordinator verified matching source archive checksums for `apps/macos`,
+  temporary native compilation, 31/31 Swift tests, staging, arm64 bundle and
+  strict ad-hoc signature verification. Launch succeeded; a later independent
+  connection confirmed the app survived closure of the initiating SSH session.
+  The owner verified lost acknowledgement, second draft, reader reload, mode
+  changes, one recovered run and activity, history withdrawal and restoration.
+  No installation, networking, later build or live session was approved by this.
+- [x] Independent Linux verification of `c2cbf44`: 32/32 Swift tests, 109/109
+  Node tests and clean `dev check .`. Nine additional Swift scenarios and
+  independent manager probes identified remaining gaps. The four original
+  reports concerned `6a9313b`; two narrowed on retest, none was fully closed.
+- [ ] Independently retest the [eight review areas](../apps/macos/REHEARSAL.md#independent-review-matrix)
+  on the new revision. In particular, verify the new Mac-specific CryptoKit
+  path and delayed native menus only after separate approval. Full keyboard,
+  layout, reading-position, accessibility and performance review remains open.
 - [ ] Before protected integration, retain the outstanding recovery checks below,
   independently establish durable, unambiguous rejection receipts and verify
   that each mutation is bound to the exact authorized reservation. A missing
   acknowledgement is not proof of rejection. The Mac rehearsal makes no change
   to these prerequisites.
-- [ ] Separately authorize isolated adapter testing, authenticated live reads,
-  provider invocation and scoped external writes. A local UI test grants none.
+- [x] Isolated offline SDK testing approved and [rehearsed](offline-pi.md)
+  with invented sessions and a fake model only. Active-leaf restoration was
+  necessary even with an unchanged file. No incumbent inspection or transfer.
+- [ ] Independently review isolation, parity, controller loss and hold handling.
+  Provisioning, device enrollment, live reads, provider invocation, scoped
+  external writes and cutover remain separate, unapproved decisions.
 
 ## Independent review and follow-up
 

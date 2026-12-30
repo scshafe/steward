@@ -305,14 +305,15 @@ changing its assigned provider. Keep real routing tables outside this repository
 ## Roadmap
 
 See the [phased product roadmap](roadmap.md) and [adoption gates](readiness.md).
-The first adoption target is the owner's daily conversation. Keep the existing
-interface and coordinator running while testing in isolation. Before a switch,
+The first adoption target is [one development conversation](development-session.md).
+Keep the existing interface and coordinator running while testing in isolation.
+Before any later personal-assistant switch,
 verify a live turn, restart and recall, a scoped delegation and a declined
 review end to end, with a rollback path. History import and recurring work
 are separate opt-in decisions, never side effects of starting a chat.
 
 The earlier offline delegation, opt-in terminal chat and local continuity
-exercises remain separate from Mac milestones. Build and review the native
-client before simulated reconnect, then consider an isolated adapter. Multiple
+exercises remain separate from Mac milestones. The native simulator and
+[offline SDK drill](offline-pi.md) have no connection to one another. Multiple
 projects and personal orchestration precede the iOS client. Use the roadmap
 for the current sequence; no interface change itself transfers authority.

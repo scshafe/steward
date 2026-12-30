@@ -7,6 +7,8 @@ delegate to project teams and come back to decisions and evidence.
 The first target is one development session, not a personal-assistant migration.
 Try the **Development lab** with invented instructions only. It simulates a
 lost reply, continued activity and client replacement; it does not attach to Pi.
+A separate [offline Pi continuity drill](docs/offline-pi.md) uses invented
+session trees and a fake model. It is not a live adapter or a Mac dependency.
 
 **Mac first.** [View the three window studies](apps/macos/study.svg) ·
 [Build the native prototype](apps/macos/README.md) · [Review the design](apps/macos/DESIGN.md).

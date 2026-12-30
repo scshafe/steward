@@ -22,8 +22,8 @@ A provider or tool action is never part of a launch, health check or reconnect.
    advances fictional work independent of the selected sidebar row. Withhold
    history, drop the next acknowledgement, type B while A is outstanding and
    replace the reader. [Review steps](../apps/macos/README.md). This simulator
-   lives in memory and ends with the app. A Mac build and visible test remain
-   separate from Linux Swift tests.
+   lives in memory and ends with the app. The owner verified a temporary
+   preview at `c2cbf44` only. See [native evidence](readiness.md#mac-review-boundary).
 2. **Independent host process drill.** `fixtures/development-manager.mjs` uses a
    private temporary SQLite database, an OS-backed controller lock, a clean-close
    marker, epoch, ordered events and durable fictional operations. It accepts
@@ -39,6 +39,10 @@ A provider or tool action is never part of a launch, health check or reconnect.
    result and final answer converge with B intact. These are simulated protocol
    versions, not two installed app binaries. EOF terminates the test harness,
    **not** the design for the future service. No Mac app launches this child.
+4. **[Isolated Pi SDK drill](offline-pi.md).** Three disposable Linux processes,
+   one invented tree, fake inference only. Confirms active-leaf divergence,
+   explicit restoration, reader replacement, stale writer refusal and a
+   post-loss hold. The SDK drill is separate from the client/host pipe.
 
 ```sh
 node --test test/development-manager.test.mjs
@@ -57,16 +61,13 @@ The tests do not establish custody of any real session.
 
 ### D1. Finish the client boundary and independent review
 
-- Verify on a Mac using an approved immutable revision. Keep the original M1
-  review revision distinct. Exercise disconnect, reload during a run, disclosure
-  withdrawal, cancelled/late callbacks, mode switches and updates. Validate
-  that a hidden row is unavailable to search, copy, inspector and accessibility.
-- Obtain the exact four independent M2 findings and reproductions from the
-  coordinator through the owner. Map each to a failing test at its reviewed
-  commit, a fix, a passing regression and independent retest. **Open gate:**
-  do not equate earlier requirements or implementation-side tests with these
-  reports. The client additionally checks separate submission permission and
-  busy state, contradictory duplicates and structurally inconsistent checkpoints.
+- Keep the original M1 design point, verified Mac preview and subsequent
+  builds distinct. Each further Mac test requires approval. Validate late
+  callbacks, replacement, rejection recovery and disclosure withdrawal across
+  search, copy, inspector, text selection and accessibility.
+- The four original findings against `6a9313b` were retested at `c2cbf44`,
+  with additional findings. See the [regression and retest matrix](../apps/macos/REHEARSAL.md#independent-review-matrix).
+  Independent verification of the corrections remains open.
 - Before real text: one serialized, device-local model owner, bounded off-main
   cache, private encrypted draft and receipt journal, lock and revocation tests.
   Default to no persistent transcript on the Mac. Do not reuse the plaintext
@@ -94,7 +95,7 @@ Steward.app  ── device + owner authenticated stream ── project gateway
   mutable worktree or a client terminal. OpenCode coordinates separate host
   identities, supervisor, storage, network policy and service lifecycle. Start
   with a disposable profile without credentials, fake model and no real tools.
-  First approve **isolated adapter testing** separately. No paid or live probe.
+  Only isolated offline testing was approved. No paid or live probe.
 - Prefer a restricted Pi SDK worker in a dedicated process so admission policy,
   resource loading, retry controls and event subscriptions are explicit. RPC is
   an alternative only for a newly owned child. Neither is an attach protocol.
@@ -141,7 +142,9 @@ Steward.app  ── device + owner authenticated stream ── project gateway
    authority at the effect boundary, binds every mutation to its reservation,
    and commits input plus receipt before invocation. Stable duplicates return
    the existing outcome; conflicting reuse fails. Persist definite pre-permit
-   rejections. `Status(id)` is read-only. A lost response or absent record
+   rejections. Look up the full original admission, not merely the UUID. A
+   final denial can offer separately authorized text recovery into a new,
+   empty draft, never an automatic resend. A lost response or absent record
    remains uncertain; neither recreates A nor overwrites B. A new lease or
    client build is not evidence that the operation failed.
 5. Obtain separate decisions for **provider invocation** and **scoped external
@@ -162,7 +165,9 @@ flatten history into a prompt or run two controllers to compare them.
 
 1. After separate permission, the owner and coordinator determine whether the
    current runtime has a supported durable resume/export path and capture the
-   exact session identity via its current owner. If it is memory-only, opaque,
+   exact session identity and live selected leaf via its current owner. A
+   file digest and last entry are insufficient: SDK branch selection can
+   change with no appended entry. If the session is memory-only, opaque,
    incompatible or missing required context, **stop before disturbing it**.
    A summary or new session is not equivalent; ask the owner about alternatives.
 2. Record a private compatibility manifest: runtime and schema versions; full
@@ -220,8 +225,8 @@ flatten history into a prompt or run two controllers to compare them.
   Rehearse corrupted candidate, both clients offline, incompatible schema and
   rollback after an accepted operation before relying on this procedure.
 
-**Next decision requested now:** coordinator-managed, temporary Mac build and
-owner-visible test of the specifically reviewed development-lab revision.
-All access to the actual development conversation, host installation, service
-configuration, device enrollment, live reads, model use, writes and cutover
-remain separate future requests. None is required to run the offline tests.
+**Next proposal, not authorization:** after independent review, consider a
+[temporary host-only supervisor exercise](offline-pi.md#proposed-next-infrastructure-decision--no-permission-implied)
+with fictional data and no network or device enrollment. A further Mac build
+is a separate request for a specific revision. Host setup, device enrollment,
+real session access, model use, tools, writes and cutover remain unapproved.

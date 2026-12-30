@@ -8,8 +8,9 @@ in the existing window. [Self-hosting plan and gates](../../docs/development-ses
 
 [![Illustrated studies of Chat, Split and Terminal; not screenshots](study.svg)](study.svg)
 
-These are **drawn studies**, not evidence of a successful Mac build. Actual
-window chrome, fonts, wrapping, focus and layout need a Mac review.
+These are **drawn studies**, not screenshots. The owner reviewed a temporary
+native preview at `c2cbf44` ([evidence](../../docs/readiness.md#mac-review-boundary)).
+That result does not cover subsequent builds, typography, focus or accessibility.
 
 ## Local preview on a Mac
 
@@ -46,7 +47,7 @@ debugger. Quit the previous preview before rebuilding. No notarized download
 or deployment is provided. If blocked, record the diagnostic without private
 paths and stop; do not bypass system protections.
 
-### First native feedback
+### Revision-specific native feedback
 
 Use the exact approved revision; `4c46bb8` is the original M1 review point.
 Do not silently substitute a later branch. Capture the revision, build stage,
@@ -71,8 +72,18 @@ by this checklist.
    still editable. Try **Withhold history** and verify no prior rows appear in
    search or the execution pane. Restore access, then explicitly send B to see
    streaming. Try leaving the session and returning while work is running.
-4. This is not real connectivity. The demo clock lives in the window, not on a
-   remote host. Do not test actual client replacement with valuable drafts.
+4. **Newer revisions only, after separate approval:** while uncertain,
+   confirmed count must not rise. Check Provisional → Final in Terminal and
+   the Split execution pane. With an empty composer, try **Reject next
+   admission** plus **Drop next acknowledgement**. Enter B after handing off A.
+   On reconnection expect a rejection, no run and B intact. Clear B yourself
+   before explicitly restoring A as a new draft. Restore must not submit it.
+5. Exercise delayed Edit and Copy actions (including a code block) across
+   withdrawal or row replacement where possible. Expect no draft or pasteboard
+   changes. Report cases where native menus prevent reproducing the timing.
+
+This is not real connectivity. The demo clock lives in the window, not on a
+remote host. Do not test actual client replacement with valuable drafts.
 
 ## Other sample sessions
 
@@ -106,10 +117,11 @@ Linux test exercises a Node manager and an on-disk fixture; the Mac app does not
 
 ## Verification boundary
 
-`StewardCore` contains only portable Swift and Foundation. `swift test` on the
-existing Ubuntu runner builds that target and exercises the projection, drafts,
-search and Markdown. Its Linux-only cross-runtime test also needs Node 24 and
-the repository fixtures. Neither is required by the Mac app. `swiftc -frontend -parse Sources/Steward/*.swift` checks
+`StewardCore` uses Foundation with CryptoKit on macOS and the system OpenSSL
+SHA-256 library and headers on Linux. `swift test` on the existing Ubuntu
+runner exercises the projection, drafts, search and Markdown. Its Linux-only
+cross-runtime test also needs Node 24 and the repository fixtures. Neither is
+required by the Mac app. `swiftc -frontend -parse Sources/Steward/*.swift` checks
 syntax **only** there. The executable target is included by SwiftPM on macOS.
 A Mac is required to type-check SwiftUI/AppKit, verify bundling and keyboard
 behavior, inspect rendering and measure performance. No hosted Mac or private
