@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { DatabaseSync } from 'node:sqlite';
+import { currentLiveStore, openStore, RecoveryHold, trackChanges } from './recovery.mjs';
 import { maxInputUnits } from './chat-policy.mjs';
 import { WorkingContext } from './context.mjs';
 import { Journal } from './journal.mjs';
@@ -28,6 +28,7 @@ export class PendingTurnError extends Error {
 // it never gets this object or a handle to the owner's database.
 export class Conversation {
   #db;
+  #path;
   #journal;
   #context;
   #readOnly;
@@ -36,7 +37,8 @@ export class Conversation {
 
   constructor(path, { readOnly = false, terminalMode, ...limits } = {}) {
     this.#readOnly = readOnly;
-    this.#db = new DatabaseSync(path, { readOnly });
+    this.#path = path;
+    this.#db = openStore(path, { readOnly, terminalMode });
     try {
       this.#journal = new Journal(this.#db, { readOnly });
       this.#context = new WorkingContext(this.#db, limits);
@@ -46,6 +48,7 @@ export class Conversation {
           if (terminalMode) this.#checkMode(terminalMode);
           this.#context.compact();
         });
+        trackChanges(this.#db);
       }
       this.#stream = streamId(this.#db);
       // An unclassified/local writer cannot grant its turns to a live runtime.
@@ -118,7 +121,12 @@ export class Conversation {
       WHERE m.role = 'owner' AND (?1 IS NULL OR m.seq = ?1) ORDER BY m.seq DESC LIMIT 1
     `).get(seq === undefined ? null : cursor(seq));
     if (!row) return { outcome: seq === undefined ? 'empty' : 'not-found' };
-    const { ownerSeq, replySeq, outcome, reason, erased } = row;
+    const { ownerSeq, replySeq, outcome, erased } = row;
+    let reason = row.reason;
+    if (outcome === 'stopped' && reason === null &&
+        this.#db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='erased_stops'").get()) {
+      reason = this.#db.prepare('SELECT reason FROM erased_stops WHERE seq = ?').get(replySeq)?.reason;
+    }
     const execution = outcome === 'stopped' && stops.includes(reason) ? reason : outcome;
     if (!erased) return { ownerSeq, replySeq, outcome: execution };
     // A tombstone is not a completion. Keep the active hold prominent, and
@@ -142,7 +150,8 @@ export class Conversation {
       if (!receipt.ownerSeq) return { ...receipt, eligible: false, memoryIds: [] };
       const source = this.#activeScope() && this.#db.prepare('SELECT scope FROM context_sources WHERE seq = ?')
         .get(receipt.ownerSeq);
-      const basis = receipt.outcome === 'answered' ? source?.scope ?? 'no-grant' : receipt.outcome;
+      let basis = receipt.outcome === 'answered' ? source?.scope ?? 'no-grant' : receipt.outcome;
+      if (basis === 'live' && !currentLiveStore(this.#db, this.#path)) basis = 'recovery-hold';
       const memoryIds = this.#db.prepare('SELECT id FROM memories WHERE source IN (?, ?) ORDER BY id')
         .all(receipt.ownerSeq, receipt.replySeq).map(row => row.id);
       return { ...receipt, eligible: basis === 'live', basis, memoryIds };
@@ -236,7 +245,9 @@ export class Conversation {
     return transaction(this.#db, () => {
       if (!this.#readOnly) this.#context.compact();
       const scope = this.#activeScope();
-      if (!scope) throw new Error('No context policy in this store. Use /history or /memory.');
+      if (!scope || (scope === 'live' && !currentLiveStore(this.#db, this.#path))) {
+        throw new Error('No verified context policy for this store. Use /history or /memory.');
+      }
       return this.#context.snapshot(scope);
     }, { readOnly: this.#readOnly });
   }
@@ -261,6 +272,9 @@ export class Conversation {
       // observe an empty slot. A crash leaves it occupied until owner review.
       const [pending] = this.unanswered();
       if (pending !== undefined) throw new PendingTurnError(pending);
+      if (this.#scope === 'live' && !currentLiveStore(this.#db, this.#path)) {
+        throw new RecoveryHold();
+      }
       const message = this.#db.prepare(`
         INSERT INTO messages(clientId, role, text) VALUES (?, 'owner', ?) RETURNING *
       `).get(clientId, text);

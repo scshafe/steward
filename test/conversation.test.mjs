@@ -258,6 +258,12 @@ test('typed stops and an interrupted runtime survive restart without fallback or
   assert.equal(replayed, false);
   assert.doesNotMatch(JSON.stringify(next.sync()), /diagnostics/);
   assert.equal(next.history().length, 8);
+  for (const { seq } of next.history().filter(m => m.role === 'owner')) next.erase(seq);
+  db.restart();
+  const reader = db.chat({ readOnly: true });
+  assert.deepEqual(reader.unanswered(), []);
+  assert.ok(reader.history().every(m => m.text === null));
+  assert.deepEqual(stops.map((_, i) => reader.receipt(2 * i + 1).execution), stops);
 });
 
 test('a pre-existing journal and a multi-page backlog can be followed without gaps', async t => {

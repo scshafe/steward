@@ -50,7 +50,7 @@ async function verifyContinuity(path) {
 if (confirmation === liveFlag) {
   const dir = mkdtempSync(join(tmpdir(), 'steward-live-check-'));
   try {
-    await verifyContinuity(join(dir, 'check.sqlite'));
+    await verifyContinuity(join(mkdtempSync(join(dir, 'store-')), 'conversation.sqlite'));
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

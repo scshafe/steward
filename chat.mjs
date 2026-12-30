@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { clearLine, createInterface, cursorTo } from 'node:readline';
 import { Conversation, PendingTurnError } from './src/conversation.mjs';
 import { claimWriter, privateStore } from './src/private-store.mjs';
+import { RecoveryHold } from './src/recovery.mjs';
 import { liveFlag, piChat } from './src/pi.mjs';
 
 const readHelp = `/recent   /turn message-number   /history [after-message]   /changes [cursor]
@@ -200,6 +201,10 @@ if (!readOnly && !lock) {
       const seq = argument === undefined ? undefined : number(argument);
       console.log(JSON.stringify(mode === '--sharing' ? chat.sharing(seq) : chat.receipt(seq)));
     } else await runTerminal(chat);
+  } catch (error) {
+    if (!(error instanceof RecoveryHold)) throw error;
+    console.error(error.message);
+    process.exitCode = 1;
   } finally {
     try { chat?.close(); } finally { lock?.close(); }
   }
@@ -348,7 +353,7 @@ async function interact(chat, input, controller, prompt) {
       }
     } catch (error) {
       show(`Error: ${error.message}`);
-      if (requested || error instanceof PendingTurnError) {
+      if (requested || error instanceof PendingTurnError || error instanceof RecoveryHold) {
         process.exitCode = 1;
         break;
       }

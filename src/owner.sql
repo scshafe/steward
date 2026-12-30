@@ -16,6 +16,18 @@ CREATE TABLE IF NOT EXISTS messages (
          (role != 'owner' AND clientId IS NULL AND replyTo IS NOT NULL))
 ) STRICT;
 
+-- Retain only a known stop category when its message is tombstoned. The
+-- owner number, reply edge and role already survive erasure in messages.
+CREATE TABLE IF NOT EXISTS erased_stops (
+  seq INTEGER PRIMARY KEY REFERENCES messages(seq),
+  reason TEXT NOT NULL CHECK (reason IN ('quota', 'authentication', 'permission', 'uncertain'))
+) STRICT;
+CREATE TRIGGER IF NOT EXISTS retain_stop BEFORE UPDATE OF text ON messages
+WHEN old.role = 'stop' AND new.text IS NULL AND old.text IN ('quota', 'authentication', 'permission', 'uncertain')
+BEGIN
+  INSERT INTO erased_stops VALUES (old.seq, old.text);
+END;
+
 -- Positive grants, never inferred from old messages or model text. A grant
 -- is inserted in the same transaction as a completed answer. Both halves
 -- must still be present; deleting either revokes the entire source pair.

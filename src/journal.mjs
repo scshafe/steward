@@ -1,4 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
+import { openStore, trackChanges } from './recovery.mjs';
 import { required, transaction } from './store.mjs';
 
 const nextRole = { queued: 'brain', assigned: 'implementer', proposed: 'reviewer' };
@@ -8,7 +9,8 @@ export class Journal {
   #db;
 
   constructor(path, { readOnly = false } = {}) {
-    this.#db = path instanceof DatabaseSync ? path : new DatabaseSync(path, { readOnly });
+    const shared = path instanceof DatabaseSync;
+    this.#db = shared ? path : openStore(path, { readOnly });
     this.#db.exec('PRAGMA busy_timeout = 5000');
     if (readOnly) return;
     this.#db.exec(`
@@ -22,6 +24,7 @@ export class Journal {
       ) STRICT;
       CREATE INDEX IF NOT EXISTS task_history ON events(task, seq);
     `);
+    if (!shared) trackChanges(this.#db);
   }
 
   close() {
