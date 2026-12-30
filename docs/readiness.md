@@ -75,6 +75,10 @@ proves freshness after rollback of every local source.
   logical backup in quarantine. No integration with the desktop terminal.
 - [ ] Independent review of the protocol, authority boundaries, missing keys,
   lost acknowledgements, stale recovery, concurrent publication and holds.
+- [ ] Independent retest of desktop privacy controls: credential-free
+  `--privacy`, existing-store-only `--resume-live` without automatic previews,
+  and `/unshare` across compaction, memory citations, late responses and restore.
+  These controls do not protect against simultaneous rollback of local evidence.
 - [ ] Verify actual isolated owner, runtime and connector identities, off-host
   persistence, key custody, freshness after a whole-host restore, retention
   and recovery objectives. No real infrastructure is configured by the drill.

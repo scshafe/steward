@@ -160,6 +160,40 @@ test('wrong terminal mode refuses a store before any input, including an unclass
   read.close();
 });
 
+test('resume-live never creates a conversation or prints previews, and keeps normal billing and turn gates', t => {
+  const { run, dir, path } = pilot(t);
+  const resume = ['--resume-live', ...live.slice(1)];
+  assert.equal(run(resume, ['Never sent']).status, 1);
+  assert.equal(existsSync(dir), false);
+  assert.equal(existsSync(`${dir}.recovery`), false);
+  assert.throws(() => new Conversation(path, { terminalMode: 'live', existingOnly: true }), /Recovery hold/);
+  assert.equal(run(live, ['Fictional tulip', '/remember fact 1 Tulip note', '/delegate plan orchard Tulip task']).status, 0);
+  const denied = run(resume.slice(0, -1), ['Never sent']);
+  assert.equal(denied.status, 1);
+  assert.doesNotMatch(denied.stdout, /thinking|tulip/i);
+  const first = run(resume, ['/sharing 1', '/unshare 2', '/privacy']);
+  assert.equal(first.status, 0);
+  assert.match(first.stdout, /Resumed without history previews/);
+  assert.match(first.stdout, /Owner #1.*excluded from future context/);
+  assert.match(first.stdout, /"eligibleMemories":0/);
+  assert.doesNotMatch(first.stdout + first.stderr, /thinking|tulip|orchard|Noted\./i);
+  assert.equal(JSON.parse(run(['--sharing', '1'], []).stdout).basis, 'no-grant');
+  const explicit = run(resume, ['/recent', '/memory', 'Fresh question']);
+  assert.match(explicit.stdout, /Fictional tulip/);
+  assert.match(explicit.stdout, /Tulip note/);
+  assert.equal(explicit.stdout.match(/thinking/g)?.length, 1);
+  const viewer = run(['--view'], ['/unshare 3']);
+  assert.match(viewer.stdout, /Read-only viewer/);
+  assert.equal(JSON.parse(run(['--sharing', '3'], []).stdout).eligible, true);
+  const chat = new Conversation(path, { terminalMode: 'live' });
+  void chat.send('lost', 'Pending marigold', () => new Promise(() => {}));
+  chat.close();
+  const stalled = run(resume, ['Another request']);
+  assert.equal(stalled.status, 1);
+  assert.match(stalled.stdout, /Unanswered #5/);
+  assert.doesNotMatch(stalled.stdout, /marigold|tulip|Fresh question|thinking/i);
+});
+
 test('profile-free sharing inspection matches current citations without exposing text or editing the store', t => {
   const { dir, path, run } = pilot(t);
   const inspect = (...args) => spawnSync(process.execPath, ['chat.mjs', dir, '--sharing', ...args], {

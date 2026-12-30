@@ -183,6 +183,21 @@ test('explicit exact restore consumes the checkpoint, keeps local sources and ne
   p.check(p.save('next-generation'));
 });
 
+test('one-way unsharing invalidates an earlier archive even without changing any local text', t => {
+  const p = pilot(t);
+  p.chat(['The sail is violet.', '/remember fact 1 Purple sail']);
+  const before = p.save('before-exclusion');
+  p.check(before);
+  p.chat(['/unshare 1']);
+  assert.match(p.check(before, 1), /Recovery hold/);
+  const latest = p.save('after-exclusion');
+  p.lose();
+  assert.match(p.restore(before, 1), /Recovery hold/);
+  p.restore(latest);
+  assert.equal(JSON.parse(p.inspect(p.dir, '--sharing', '1')).eligible, false);
+  assert.match(p.inspect(p.dir, '--view'), /violet/);
+});
+
 test('restoring an erased unanswered turn still requires explicit reconciliation; no replay or new request', t => {
   const p = pilot(t);
   const chat = p.open();

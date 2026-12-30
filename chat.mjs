@@ -13,6 +13,7 @@ ${readHelp}
 /compose before pasting; use the displayed draft number to preview, then submit or cancel
 /remember fact|inference message-number text    /resolve unanswered-message-number
 /correct ID fact|inference message-number text  /forget ID   /erase message-number
+/unshare message-number (live only; keep locally, exclude from future context)
 /delegate ID project brief   /decide ID review-seq accept|decline`;
 
 // A deliberately local stand-in, not a model. Store references, not copies of
@@ -82,6 +83,7 @@ function displayChanges(changes) {
     if (row.message) message(row.message);
     if (row.event) event(row.event);
     if (row.memory) memory(row.memory);
+    if (row.sharingChanged) show('Sharing changed. Check /privacy or /sharing N.');
   }
   if (changes.length) show(`Cursor: ${changes.at(-1).cursor}`);
 }
@@ -161,6 +163,10 @@ async function handle(chat, line, respond) {
     case '/forget':
       chat.forget(number(args));
       return show(`Forgot memory ${args}.`);
+    case '/unshare': {
+      const owner = chat.unshare(number(args));
+      return show(`Owner #${owner}, its reply and cited memories excluded from future context. Local text kept; past delivery unchanged.`);
+    }
     case '/erase': {
       const seq = number(args);
       chat.erase(seq);
@@ -181,16 +187,18 @@ async function handle(chat, line, respond) {
 
 const [dir, mode, argument, confirmation] = process.argv.slice(2);
 const view = mode === '--view';
+const resumeLive = mode === '--resume-live';
+const live = mode === '--live' || resumeLive;
 const readOnly = view || mode === '--status' || mode === '--sharing' || mode === '--privacy';
 const validMode = mode === undefined || (readOnly && confirmation === undefined &&
   (mode !== '--privacy' || argument === undefined)) ||
-  (mode === '--live' && process.argv.length === 6 && confirmation === liveFlag);
+  (live && process.argv.length === 6 && confirmation === liveFlag);
 if (!dir || dir.startsWith('-') || !validMode) {
-  throw new Error(`Usage: node chat.mjs <private-directory> [--view [bookmark] | --privacy | --status [owner-number] | --sharing [message-number] | --live /absolute/path/to/pi-sdk/dist/index.js ${liveFlag}]`);
+  throw new Error(`Usage: node chat.mjs <private-directory> [--view [bookmark] | --privacy | --status [owner-number] | --sharing [message-number] | (--live | --resume-live) /absolute/path/to/pi-sdk/dist/index.js ${liveFlag}]`);
 }
-const pi = mode === '--live' ? piChat(argument, confirmation) : null;
+const pi = live ? piChat(argument, confirmation) : null;
 process.umask(0o077);
-const path = privateStore(dir, { create: !readOnly });
+const path = privateStore(dir, { create: !readOnly && !resumeLive });
 const lock = readOnly ? null : claimWriter(path);
 if (!readOnly && !lock) {
   console.error('Another writer owns this conversation. Use --view or close that writer. Nothing sent.');
@@ -198,7 +206,7 @@ if (!readOnly && !lock) {
 } else {
   let chat;
   try {
-    chat = new Conversation(path, readOnly ? { readOnly } : { terminalMode: pi ? 'live' : 'offline' });
+    chat = new Conversation(path, readOnly ? { readOnly } : { terminalMode: pi ? 'live' : 'offline', existingOnly: resumeLive });
     if (mode === '--privacy') console.log(JSON.stringify(chat.privacy()));
     else if (readOnly && !view) {
       const seq = argument === undefined ? undefined : number(argument);
@@ -232,6 +240,13 @@ async function runTerminal(chat) {
       return;
     }
     displayChanges(opening.changes);
+  } else if (resumeLive) {
+    const report = chat.privacy();
+    if (report.checkpoint !== 'local-match') throw new RecoveryHold();
+    show('Resumed without history previews. Use /recent in private. Local agreement cannot rule out rollback.');
+    show(JSON.stringify(report));
+    if (Object.hasOwn(advice, report.last.outcome)) show(advice[report.last.outcome]);
+    for (const seq of report.unanswered) show(`Unanswered #${seq}. Inspect /turn ${seq} before any new request.`);
   } else {
     opening = chat.resume();
     displayResume(opening);

@@ -70,6 +70,23 @@ test('dual in-place rollback fools local checks but not the independent generati
   assert.doesNotMatch(JSON.stringify(archive), /Violet/);
 });
 
+test('one-way source revocation advances the external generation without erasing the archive', async t => {
+  const { owner, controls, witness, recover } = await fixture(t);
+  await owner('send', 'one', 'Fictional maple');
+  const prior = witness.current().generation;
+  await owner('unshare', 2);
+  assert.equal(witness.current().generation, prior + 1);
+  assert.equal((await owner('resume')).eligibleTurns, 0);
+  const archive = await recover();
+  assert.equal(archive.grants, 0);
+  assert.equal(archive.messages[0].text, 'Fictional maple');
+  const seen = [];
+  controls.fault = (stage, input) => { if (stage === 'runtime') seen.push(input); };
+  await owner('send', 'two', 'Current topic');
+  assert.equal(seen.length, 1);
+  assert.doesNotMatch(JSON.stringify(seen), /maple/);
+});
+
 test('a lost primary with a reverted ledger cannot promote a stale local restore into the witnessed path', async t => {
   const { controls, root, path, ledger, owner, recover } = await fixture(t);
   const dir = join(root, 'desktop');

@@ -82,6 +82,10 @@ CREATE TABLE IF NOT EXISTS updates (
   edited INTEGER NOT NULL DEFAULT 0
 ) STRICT;
 CREATE INDEX IF NOT EXISTS edits ON updates(cursor) WHERE edited = 1;
+-- The singleton with no entity notifies companions of a sharing change
+-- without redisplaying excluded text. Its cursor also fences older replies.
+CREATE UNIQUE INDEX IF NOT EXISTS sharing_change ON updates((1))
+  WHERE edited = 1 AND message IS NULL AND memory IS NULL AND event IS NULL;
 
 -- Include pre-existing tasks and writes from standalone Journal processes.
 INSERT INTO updates(event)

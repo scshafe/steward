@@ -104,6 +104,45 @@ test('unanswered, resolved, stopped and erased pairs never grant future sharing'
   p.check();
 });
 
+test('unsharing either half keeps local history but removes both halves and memory from synthetic requests', async t => {
+  const p = pilot(t);
+  await p.chat.send('old', 'LocalOnly garden', () => 'LocalOnly answer');
+  p.chat.remember('fact', 1, 'LocalOnly garden note');
+  p.chat.remember('inference', 2, 'LocalOnly garden guess');
+  const mark = p.chat.resume().bookmark;
+  assert.equal(p.chat.unshare(2), 1);
+  assert.throws(() => p.chat.unshare(1), /No live grant/);
+  assert.deepEqual(p.chat.syncPage(mark).changes.map(({ cursor, ...data }) => data), [{ sharingChanged: true }]);
+  assert.equal(p.chat.privacy().eligibleMemories, 0);
+  assert.equal(p.chat.sharing(1).eligible, false);
+  assert.equal(p.chat.sharing(2).basis, 'no-grant');
+  await p.ask('next', 'Garden hours?');
+  for (let i = 0; i < 10; i++) await p.ask(`turn-${i}`, `Look at clouds ${i}`);
+  p.restart();
+  await p.ask('after', 'Garden note?');
+  p.check();
+  assert.equal(p.chat.search('LocalOnly').length, 2);
+  assert.equal(p.chat.memories('LocalOnly').length, 2);
+  assert.equal(p.requests.length, 12);
+  assert.equal(p.chat.unshare(3), 3);
+  assert.equal(p.chat.syncPage(mark).changes.filter(c => c.sharingChanged).length, 1);
+});
+
+test('an exclusion fences a response based on the previous context and leaves its receipt unanswered', async t => {
+  const p = pilot(t);
+  await p.chat.send('original', 'LocalOnly lantern', () => 'Noted');
+  let complete;
+  const delayed = p.chat.send('second', 'Another question', () => new Promise(resolve => { complete = resolve; }));
+  const peer = new Conversation(p.path, { terminalMode: 'live' });
+  try { peer.unshare(1); } finally { peer.close(); }
+  complete('Late LocalOnly reply');
+  await assert.rejects(delayed, /stale response/);
+  assert.deepEqual(p.chat.unanswered(), [3]);
+  p.chat.resolve(3);
+  await p.ask('fresh', 'Lantern festival?');
+  p.check();
+});
+
 test('a legacy transcript, cached summaries and unclassified writes do not gain live consent', async t => {
   const p = pilot(t);
   const prior = await p.chat.send('prior', 'LocalOnly lavender', () => 'LocalOnly old reply');

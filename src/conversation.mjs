@@ -35,10 +35,10 @@ export class Conversation {
   #stream;
   #scope;
 
-  constructor(path, { readOnly = false, terminalMode, ...limits } = {}) {
+  constructor(path, { readOnly = false, terminalMode, existingOnly = false, ...limits } = {}) {
     this.#readOnly = readOnly;
     this.#path = path;
-    this.#db = openStore(path, { readOnly, terminalMode });
+    this.#db = openStore(path, { readOnly, terminalMode, existingOnly });
     try {
       this.#journal = new Journal(this.#db, { readOnly });
       this.#context = new WorkingContext(this.#db, limits);
@@ -253,6 +253,7 @@ export class Conversation {
         const { cursor } = row;
         if (row.message) return { cursor, message: message.get(row.message) };
         if (row.event) return { cursor, event: event.get(row.event) };
+        if (row.memory === null && row.edited) return { cursor, sharingChanged: true };
         return { cursor, memory: memory.get(row.memory) ?? { id: row.memory, deleted: true } };
       });
       // Return the last delivered position, not the head of an unread backlog.
@@ -339,6 +340,21 @@ export class Conversation {
       }
       this.#context.compact();
       return { message: turn.message, reply };
+    });
+  }
+
+  // One-way exclusion. Keep local sources, search and citations; never
+  // replay a turn, restore its grant or broadcast its text to announce this.
+  unshare(seq) {
+    if (this.#readOnly || this.#scope !== 'live') throw new Error('Live writer required');
+    return transaction(this.#db, () => {
+      if (!currentLiveStore(this.#db, this.#path)) throw new RecoveryHold();
+      const grant = this.#db.prepare(`DELETE FROM context_turns WHERE scope = 'live'
+        AND ownerSeq = (SELECT coalesce(replyTo, seq) FROM messages WHERE seq = ?)
+        RETURNING ownerSeq`).get(cursor(seq));
+      if (!grant) throw new Error('No live grant for this message');
+      this.#db.exec('INSERT OR REPLACE INTO updates(edited) VALUES (1)');
+      return grant.ownerSeq;
     });
   }
 

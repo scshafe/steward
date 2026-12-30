@@ -61,9 +61,20 @@ stay local on subsequent requests. The task journal stays local. `/history`,
 `/turn`, `/search` and `/memory` still inspect local material. Do not retype
 excluded data into a new question or cite an unrelated source to share it.
 
-Use `/quit` to exit. To resume, set the same paths and repeat the live command
-with the same directory after checking the account controls. Do not launch
-without `--live` in a fresh owner directory: that creates an offline store.
+Use `/quit` to exit. **For daily resume**, set the same paths, check account
+controls again and use the existing-store-only command:
+
+```sh
+node chat.mjs "$STORE" --resume-live "$SDK" --no-overage-confirmed
+```
+
+It refuses a missing conversation rather than silently starting a new one. It
+opens with the content-free privacy report and any unanswered turn numbers,
+not history or task previews. Use `/recent` in private to see those. This is
+still live chat: a new line can be sent, and replies can reference eligible
+history. It is not an incognito session. `--live` still allows creation and
+shows previews. Launching without a mode in a fresh directory creates an
+offline store.
 Live and offline stores cannot be silently switched. **Upgrade boundary:** a
 live store from before recovery checkpoints cannot be distinguished from an
 old backup. It is now view-only, as are unclassified earlier transcripts. Use
@@ -98,7 +109,14 @@ composition, individual lines are still independent messages or commands.
 | Inspect working context | `/context` shows recent excerpts, the tail, memory previews and task status. Question-specific matches are selected at send time. |
 | Keep a fact | `/remember fact 1 Prefer morning updates` cites owner message 1. Use `inference` for an interpretation, including one based on an assistant reply. |
 | Check or correct memory | `/memory morning`, `/correct 3 fact 7 Prefer weekly updates`, `/forget 3`. Memory IDs differ from message numbers. |
+| Keep locally, stop sharing | In the live writer, `/unshare 12` removes future context eligibility for both halves and memories citing either. Check `/sharing 12`. There is no automatic re-grant. |
 | Delete a source | `/erase 1` clears that message, its direct reply and their linked memories. Independent references, provider copies, scrollback and backups can remain. |
+
+`/unshare` does not recall an already sent request, remove independent copies
+or redact the same material in other messages. Local search and memory still
+show it. A memory follows its current citation. Take a fresh snapshot after
+revocation; the previous one is stale. As with erasure, rolling back **all**
+local evidence can undo this protection.
 
 Use actual numbers from your store. Summaries are excerpts, not promises that
 every detail remains in context. Save important facts explicitly. Never pipe
@@ -124,7 +142,8 @@ printing conversation text or starting Pi. Check `unanswered` before any new
 request. `local-match` means the private primary and ledger agree **locally**;
 it does not prove freshness, owner identity or billing safety. `archive` and
 `unverified` are not live starting points. `not-applicable` is offline. An
-interactive terminal or viewer will show previews; open it only in private.
+ordinary `--live` terminal or viewer will show previews; `--resume-live`
+starts without them. Use only in private.
 
 `--sharing [message-number]` reports the current decision and cited memory IDs
 without printing message or memory text. `eligible: true` permits possible use

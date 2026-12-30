@@ -81,10 +81,11 @@ export function localBoundary(db, path) {
   return { mode, checkpoint: 'unverified' };
 }
 
-export function openStore(path, { readOnly = false, terminalMode } = {}) {
+export function openStore(path, { readOnly = false, terminalMode, existingOnly = false } = {}) {
   if (readOnly) return new DatabaseSync(path, { readOnly: true });
   const file = ledger(path);
   const exists = lstatSync(path, { throwIfNoEntry: false });
+  if (existingOnly && !exists) throw new RecoveryHold();
   const creating = terminalMode === 'live' && !exists;
   // Never let SQLite silently replace a lost primary with an empty database.
   if (!exists && lstatSync(file, { throwIfNoEntry: false })) throw new RecoveryHold();

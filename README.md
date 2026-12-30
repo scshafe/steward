@@ -75,7 +75,16 @@ Live questions send the current text and bounded prior context to ChatGPT.
 Only completed live exchanges under the current policy and their cited memories
 are eligible. Stops, unanswered inputs, older unclassified history and task data
 stay out of later requests. Use one writer, a new store and non-sensitive data.
-Reopen with the same mode and directory to resume. Live mode keeps a separate
+For later sessions, recheck the billing controls and use the existing-store-only
+writer, which starts without history previews:
+
+```sh
+node chat.mjs "$STORE" --resume-live "$SDK" --no-overage-confirmed
+```
+
+Use `/recent` in private. `/unshare N` excludes an exchange and its cited
+memories from future context without deleting the local text. This does not
+retract earlier delivery or redact other copies. Live mode keeps a separate
 checkpoint at `"$STORE.recovery"`; never copy, delete or roll it back with the
 store. Earlier live stores without a checkpoint and live archives are for
 local inspection only (`--view`).
