@@ -14,6 +14,10 @@ of missed recall, confusing controls and slow turns without collecting private
 transcripts in the repository. Exit: the owner can use and restore the desktop
 pilot without changing any other system.
 
+Before remote access, independently validate [owner isolation and protected
+recovery](owner-protection.md). A mock witness is not a deployed freshness
+service; testing that design does not authorize provisioning or a transfer.
+
 ## 2. One conversation across devices
 
 Put the database behind an authenticated owner service. Keep SQLite local to

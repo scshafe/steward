@@ -90,6 +90,13 @@ provider delivery. Inspect `/turn N` before considering any new request. Erasing
 an unanswered input does not release the hold. `/resolve N` explicitly marks an
 abandoned input uncertain without resending it. There is no fallback. See [backup and recovery](docs/terminal.md#backup-and-drill).
 
+## Rehearse protected recovery offline
+
+`node --test test/protected-recovery.test.mjs` simulates owner-only access,
+loss or rollback of the desktop, independent freshness checks and encrypted
+backup inspection. It uses fictional data and an ephemeral key. This is a
+[design and drill](docs/owner-protection.md), **not protection for your store**.
+
 ## Run the delegation demo and tests
 
 From the checkout:

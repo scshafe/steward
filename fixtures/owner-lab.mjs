@@ -1,0 +1,115 @@
+// A disposable desktop plus three *simulated* external domains. Only the
+// test driver has the controls for injecting outages and rolling back files.
+// No profile, provider, real owner identity, networking or configurable path.
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Conversation } from '../src/conversation.mjs';
+import { Journal } from '../src/journal.mjs';
+import { claimWriter, privateStore } from '../src/private-store.mjs';
+import { ephemeralCustodian, FictionalWitness, readLocal } from './protected-backup.mjs';
+
+const intents = {
+  send: 'turn', abandon: 'turn', resolve: 'resolution', delegate: 'task', claim: 'task',
+  remember: 'privacy', correct: 'privacy', forget: 'privacy', erase: 'privacy',
+};
+
+export async function ownerLab(t) {
+  const root = mkdtempSync(join(tmpdir(), 'steward-fictional-device-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const dir = join(root, 'desktop');
+  const path = privateStore(dir, { create: true });
+  const open = () => new Conversation(path, { terminalMode: 'live' });
+  open().close();
+
+  // An opaque peer handle stands in for authenticated IPC. Only the fixture
+  // driver can enroll a new domain; a missing witness is never re-created.
+  const owner = Object.freeze({});
+  const witness = new FictionalWitness(readLocal(path));
+  const controls = { owner, root, path, ledger: `${dir}.recovery`, witness,
+    vault: await ephemeralCustodian(), blob: null, fault: () => {}, calls: 0 };
+
+  // The mock runtime receives only a data copy, not the peer handle, store,
+  // key, witness, task journal, operation handlers or test controls.
+  function runtime({ recent, summaries, recall, memories, text }) {
+    if (recent.at(-1).role !== 'owner' || !text) throw new Error('Bad input');
+    controls.calls++;
+    controls.fault('runtime', { recent, summaries, recall, memories, text });
+    return 'Fictional answer';
+  }
+
+  async function apply(chat, action, args, ticket) {
+    if (action === 'send') {
+      await chat.send(args[0], args[1], (snapshot, text) => {
+        if (witness.current() !== ticket || snapshot.scope !== 'live') throw new Error('Reservation lost');
+        const { recent, summaries, recall, memories } = snapshot;
+        return runtime(structuredClone({ recent, summaries, recall, memories, text }));
+      });
+    } else if (action === 'abandon') {
+      // Simulate loss after admission. Leave the durable owner row without
+      // a reply, like a process killed before it can record a final result.
+      await new Promise((admitted, reject) => {
+        chat.send(args[0], args[1], () => { admitted(); return new Promise(() => {}); })
+          .then(() => reject(new Error('Expected a new unanswered turn')), reject);
+      });
+    } else if (action === 'claim') {
+      const journal = new Journal(path);
+      try { journal.claim(args[0], 'brain', true); } finally { journal.close(); }
+    } else {
+      chat[action](...args);
+    }
+  }
+
+  // The small fixture verifies the entire artifact in lieu of a remote
+  // storage and key-custody attestation. Never release a stale inspection.
+  async function inspect(head) {
+    if (head.phase !== 'ready' || !head.generation) throw new Error('No settled recovery point');
+    const result = await controls.vault.inspect(head, controls.blob);
+    if (witness.current() !== head) throw new Error('Recovery point changed during inspection');
+    return result;
+  }
+
+  // Registration and authorization are outside any transcript, SDK response
+  // or restored image. No method accepts a caller-supplied role or grant.
+  async function request(peer, action, ...args) {
+    if (peer !== owner) throw new Error('Owner channel required');
+    if (action === 'inspect-backup') return inspect(witness.current());
+    if (typeof action !== 'string' || (action !== 'resume' && !Object.hasOwn(intents, action))) {
+      throw new Error('Unknown action');
+    }
+    const previous = witness.ready(readLocal(path));
+    if (previous.generation) await inspect(previous);
+    if (witness.ready(readLocal(path)) !== previous) throw new Error('Stale session');
+    if (action === 'resume') {
+      const reader = new Conversation(path, { readOnly: true });
+      try { return reader.privacy(); } finally { reader.close(); }
+    }
+    if (intents[action] === 'turn' && (previous.unanswered || previous.running)) {
+      throw new Error('Unresolved execution; no new request');
+    }
+    const lock = claimWriter(path);
+    if (!lock) throw new Error('Writer active');
+    let chat;
+    try {
+      chat = open();
+      const ticket = witness.reserve(previous, intents[action]);
+      controls.fault('reserved');
+      if (witness.current() !== ticket || readLocal(path) !== previous.revision) throw new Error('Admission changed');
+      await apply(chat, action, args, ticket);
+      const { rows, revision, unanswered, running } = readLocal(path, true);
+      controls.fault('committed');
+      const record = { ...ticket, revision, unanswered, running };
+      const sealed = await controls.vault.seal(record, rows);
+      record.artifact = sealed.artifact;
+      controls.blob = sealed.blob;
+      controls.fault('uploaded');
+      await controls.vault.inspect(record, controls.blob);
+      if (readLocal(path) !== revision) throw new Error('Concurrent local change');
+      witness.publish(ticket, record);
+      controls.fault('published');
+    } finally {
+      try { chat?.close(); } finally { lock.close(); }
+    }
+  }
+  return { request, controls };
+}

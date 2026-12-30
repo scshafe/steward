@@ -167,6 +167,11 @@ cannot switch to live and do not need a ledger.
   archive and restore sets. Independent encrypted recovery and an independently
   trusted freshness record remain prerequisites for sensitive use.
 
+See the [owner isolation and protected recovery proposal](owner-protection.md)
+for the separate trust domains, recovery objectives and executable fictional
+rollback drill. No independent witness or encrypted backup mode is wired into
+the terminal.
+
 ## Implemented: local task journal
 
 `src/journal.mjs` stores events for one trusted local owner in SQLite. Each
