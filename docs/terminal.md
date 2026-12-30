@@ -92,6 +92,7 @@ composition, individual lines are still independent messages or commands.
 | --- | --- |
 | Review the last exchanges and open decisions | `/recent` shows six message previews, unanswered inputs and outstanding reviews. |
 | Inspect a citation | `/turn 12` displays the full exchange, using either side's message number. |
+| Inspect local privacy and recovery | `/privacy` reports checkpoint state, eligible counts, pending turn numbers, running task count and the latest local receipt. |
 | Check future context eligibility | `/sharing 12` checks either side of a turn and lists the IDs of memories currently citing it. Without a number, check the latest owner input. |
 | Search beyond compaction | `/search paper lantern`, then `/search-before 120 paper lantern` for older hits. `/history 120` reads forward. |
 | Inspect working context | `/context` shows recent excerpts, the tail, memory previews and task status. Question-specific matches are selected at send time. |
@@ -112,10 +113,18 @@ checkout, use the same `STORE`. These commands do not need a Pi profile:
 
 ```sh
 STORE="$HOME/.local/share/steward/owner"
+node chat.mjs "$STORE" --privacy
 node chat.mjs "$STORE" --status
 node chat.mjs "$STORE" --sharing
 node chat.mjs "$STORE" --view
 ```
+
+**Before resuming**, use `--privacy` to check the mode and last receipt without
+printing conversation text or starting Pi. Check `unanswered` before any new
+request. `local-match` means the private primary and ledger agree **locally**;
+it does not prove freshness, owner identity or billing safety. `archive` and
+`unverified` are not live starting points. `not-applicable` is offline. An
+interactive terminal or viewer will show previews; open it only in private.
 
 `--sharing [message-number]` reports the current decision and cited memory IDs
 without printing message or memory text. `eligible: true` permits possible use
@@ -205,8 +214,10 @@ node snapshot.mjs "$STORE" "$SAVE" &&
 ```
 
 Compare `/recent`, `/turn`, `/search`, `/memory`, `/sharing` and `/tasks`.
-A successful check means the saved revision still matches the original
-ledger, not that every operation completed. **Every** later message, reply,
+`--check` compares the saved revision to the ledger **and** any existing
+primary. On divergence, preserve both and stop. With the primary missing, a
+match is weaker evidence: the ledger itself may have been rolled back. Neither
+result proves independent freshness or that every operation completed. **Every** later message, reply,
 edit, deletion, sharing change or task event makes that archive stale. Take
 a fresh snapshot after changes. The ledger holds one current revision and
 file identities, not enough data to merge changes into an old copy.
@@ -215,7 +226,8 @@ file identities, not enough data to merge changes into an old copy.
 
 If the primary database is already missing but the original directory and
 its separate ledger survive, stop all clients. Check the archive as above.
-Only after reviewing the local evidence, explicitly restore into the original
+Stop if ledger rollback is possible or later operations cannot be accounted
+for. Only after reviewing the evidence, explicitly restore into the original
 directory. **Never delete or move a database or journal to make this work.**
 
 ```sh

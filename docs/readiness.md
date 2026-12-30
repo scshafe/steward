@@ -36,9 +36,36 @@ stores, a synthetic SDK and controlling terminals. The evidence below is
 | Medium: interactive shutdown leaked terminal resources | With input open, offline/live quit and a quota stop hung; viewer quit hit a poll error. `test/pty.test.mjs` keeps the PTY open, checks exit status and reopens immediately. It also covers authentication and worker loss. |
 | High before sensitive use: restoration revived sharing | A pre-erasure copy supplied deleted text to a synthetic provider. `test/recovery.test.mjs` checks stale and nested copies, corrected and forgotten memories, lost ledger, legacy stores, outstanding work, exact restore and the actual synthetic SDK input after restore. |
 
-- [ ] OpenCode independent retest of the follow-up fixes, including recovery
-  after a crash and the limits of the separate local ledger. Until then and
-  until the owner gates below pass: **non-sensitive parallel testing only**.
+- [x] **Independent retest of PR #8 at `3a75a8f`:** OpenCode verified all three
+  findings resolved **within the local recovery boundary**. All 58 offline
+  tests and `dev check .` passed. Erased pending turns stayed blocked through
+  process death, restart and nested archive restore. Late results failed before
+  and after resolution. Real controlling PTYs exited without EOF on offline,
+  simulated-live and viewer quit and on quota stop.
+- [x] OpenCode tested actual uncheckpointed `a35621c` history (read-only),
+  stale and nested archives, consumed checkpoints, missing ledgers, single-file
+  rollback, running task claims, correction, forgetting, erasure and eligibility.
+  Fourteen post-restore synthetic SDK requests contained no old grants or
+  excluded history. Fresh eligible context survived restart and compaction.
+
+This supports **non-sensitive parallel testing only**. It does not authorize
+sensitive use, migration or transfer of any responsibility.
+
+### Residual recovery risks at `3a75a8f`
+
+OpenCode and the implementation team independently reproduced both limits:
+
+- In-place rollback of **both** databases restored erased material and old
+  sharing grants and concealed later unresolved operations.
+- With the primary lost, a reverted ledger admitted a matching stale archive.
+  Old grants remained excluded, but later unresolved operations were missing.
+
+A third issue was diagnostic: `--check` could approve a stale archive against
+that reverted ledger even when a newer primary survived. The writer refused
+that mismatch. The revised check compares the surviving primary too, and
+labels a missing-primary match as local evidence only. This is an
+implementation-side fix pending independent verification. No local agreement
+proves freshness after rollback of every local source.
 
 ## Gate A — independent, parallel desktop chat
 

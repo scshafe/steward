@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { currentLiveStore, openStore, RecoveryHold, trackChanges } from './recovery.mjs';
+import { currentLiveStore, localBoundary, openStore, RecoveryHold, trackChanges } from './recovery.mjs';
 import { maxInputUnits } from './chat-policy.mjs';
 import { WorkingContext } from './context.mjs';
 import { Journal } from './journal.mjs';
@@ -134,6 +134,26 @@ export class Conversation {
     return replySeq === null
       ? { ownerSeq, replySeq, outcome: 'unanswered', erased: true }
       : { ownerSeq, replySeq, outcome: 'erased', execution };
+  }
+
+  // One content-free overview before opening a terminal that displays text.
+  // Local agreement never establishes account identity or external freshness.
+  privacy() {
+    return transaction(this.#db, () => {
+      const boundary = localBoundary(this.#db, this.#path);
+      let eligibleTurns = 0;
+      let eligibleMemories = 0;
+      if (boundary.checkpoint === 'local-match' && this.#activeScope()) {
+        eligibleTurns = this.#db.prepare(`SELECT count(*) AS n FROM context_sources s
+          JOIN messages m ON m.seq = s.seq WHERE s.scope = 'live' AND m.role = 'owner'`).get().n;
+        eligibleMemories = this.#db.prepare(`SELECT count(*) AS n FROM context_sources s
+          JOIN memories m ON m.source = s.seq WHERE s.scope = 'live'`).get().n;
+      }
+      const runningTasks = this.#db.prepare(`SELECT count(*) AS n FROM events WHERE status = 'running'
+        AND seq IN (SELECT max(seq) FROM events GROUP BY task)`).get().n;
+      return { ...boundary, independentFreshness: 'unverified', eligibleTurns, eligibleMemories,
+        unanswered: this.unanswered(), runningTasks, last: this.receipt() };
+    }, { readOnly: true });
   }
 
   // A local projection, not a provider receipt. Use the same source view as
