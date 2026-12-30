@@ -98,17 +98,20 @@ test('simultaneous desktop launches admit one writer; death releases ownership, 
   // The lock file persists. No PID check, lease expiry, orphan replay or
   // deletion of the lock file is needed for a new writer to inspect the DB.
   assert.equal(existsSync(`${path}.writer`), true);
-  const blocked = run(live, ['New request', '/resolve 1', 'Buffered request']);
+  const blocked = run(live, ['/erase 1', 'New request', '/resolve 1', 'Buffered request']);
   assert.equal(blocked.status, 1);
   assert.match(blocked.stdout, /Unanswered #1.*Nothing sent/);
   assert.doesNotMatch(blocked.stdout, /thinking/);
+  assert.deepEqual(JSON.parse(run(['--status'], []).stdout), {
+    ownerSeq: 1, replySeq: null, outcome: 'unanswered', erased: true,
+  });
   const recovered = run(live, ['/turn 1', '/resolve 1', '/send fresh New request']);
   assert.equal(recovered.status, 0, recovered.stderr);
   assert.equal(recovered.stdout.match(/thinking…/g)?.length, 1);
   const duplicate = run(live, [`/send entry-${winner.index} Interrupt fixture`]);
   assert.doesNotMatch(duplicate.stdout, /thinking/);
   const reader = new Conversation(path, { readOnly: true });
-  assert.deepEqual(reader.history().map(m => m.text), ['Interrupt fixture', 'uncertain', 'New request', 'Noted.']);
+  assert.deepEqual(reader.history().map(m => m.text), [null, 'uncertain', 'New request', 'Noted.']);
   reader.close();
 });
 

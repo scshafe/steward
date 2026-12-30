@@ -109,8 +109,8 @@ export class Conversation {
   receipt(seq) {
     const row = this.#db.prepare(`
       SELECT m.seq AS ownerSeq, r.seq AS replySeq,
-        CASE WHEN m.text IS NULL OR (r.seq IS NOT NULL AND r.text IS NULL) THEN 'erased'
-             WHEN r.seq IS NULL THEN 'unanswered'
+        m.text IS NULL OR (r.seq IS NOT NULL AND r.text IS NULL) AS erased,
+        CASE WHEN r.seq IS NULL THEN 'unanswered'
              WHEN r.role = 'assistant' THEN 'answered'
              ELSE 'stopped' END AS outcome,
         CASE WHEN r.role = 'stop' THEN r.text END AS reason
@@ -118,8 +118,14 @@ export class Conversation {
       WHERE m.role = 'owner' AND (?1 IS NULL OR m.seq = ?1) ORDER BY m.seq DESC LIMIT 1
     `).get(seq === undefined ? null : cursor(seq));
     if (!row) return { outcome: seq === undefined ? 'empty' : 'not-found' };
-    const { ownerSeq, replySeq, outcome, reason } = row;
-    return { ownerSeq, replySeq, outcome: outcome === 'stopped' && stops.includes(reason) ? reason : outcome };
+    const { ownerSeq, replySeq, outcome, reason, erased } = row;
+    const execution = outcome === 'stopped' && stops.includes(reason) ? reason : outcome;
+    if (!erased) return { ownerSeq, replySeq, outcome: execution };
+    // A tombstone is not a completion. Keep the active hold prominent, and
+    // distinguish a closed, erased exchange from an unacknowledged one.
+    return replySeq === null
+      ? { ownerSeq, replySeq, outcome: 'unanswered', erased: true }
+      : { ownerSeq, replySeq, outcome: 'erased', execution };
   }
 
   // A local projection, not a provider receipt. Use the same source view as
@@ -164,9 +170,11 @@ export class Conversation {
     `).all(phrase(query), cursor(before));
   }
 
+  // The immutable owner sequence and unique replyTo edge are the execution
+  // record. Neither text erasure nor the absence of a writer closes a turn.
   unanswered() {
     return this.#db.prepare(`
-      SELECT seq FROM messages owner WHERE role = 'owner' AND text IS NOT NULL
+      SELECT seq FROM messages owner WHERE role = 'owner'
       AND NOT EXISTS (SELECT 1 FROM messages WHERE replyTo = owner.seq) ORDER BY seq
     `).all().map(row => row.seq);
   }
@@ -178,7 +186,7 @@ export class Conversation {
       const reply = this.#db.prepare(`
         INSERT INTO messages(replyTo, role, text)
         SELECT seq, 'stop', 'uncertain' FROM messages WHERE seq = ? AND role = 'owner'
-          AND text IS NOT NULL AND NOT EXISTS (SELECT 1 FROM messages WHERE replyTo = ?)
+          AND NOT EXISTS (SELECT 1 FROM messages WHERE replyTo = ?)
         RETURNING *
       `).get(seq, seq);
       if (!reply) throw new Error('No unanswered turn with this number');
@@ -283,6 +291,7 @@ export class Conversation {
     }
     return transaction(this.#db, () => {
       if (this.#lastEdit() !== turn.version ||
+          !this.#db.prepare('SELECT 1 FROM messages WHERE seq = ? AND text IS NOT NULL').get(turn.message.seq) ||
           this.#db.prepare('SELECT 1 FROM messages WHERE replyTo = ?').get(turn.message.seq)) {
         // The response could contain content since erased or corrected on another device.
         throw new Error('Context changed; discarded stale response');

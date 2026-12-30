@@ -159,9 +159,15 @@ async function handle(chat, line, respond) {
     case '/forget':
       chat.forget(number(args));
       return show(`Forgot memory ${args}.`);
-    case '/erase':
-      chat.erase(number(args));
-      return show(`Erased #${args}, its reply and linked memories.`);
+    case '/erase': {
+      const seq = number(args);
+      chat.erase(seq);
+      show(`Erased #${seq}, any reply and linked memories.`);
+      if (chat.receipt(seq).outcome === 'unanswered') {
+        show(`Execution of #${seq} is still unresolved. Review before using /resolve ${seq}.`);
+      }
+      return;
+    }
     case '/delegate': return event(chat.delegate(id, key, body));
     case '/decide': return event(chat.decide(id, number(key), body));
     case '/send': return submit(chat, id, rest, respond);

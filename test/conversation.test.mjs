@@ -205,7 +205,38 @@ test('exit between input and response leaves a visible unanswered message, never
   assert.equal(resend.reply, undefined);
   assert.equal(resend.message.seq, 1);
   chat.erase(1);
-  assert.deepEqual(chat.unanswered(), []);
+  assert.deepEqual(chat.unanswered(), [1]);
+  assert.deepEqual(chat.receipt(), { ownerSeq: 1, replySeq: null, outcome: 'unanswered', erased: true });
+  assert.deepEqual(chat.search('gliders'), []);
+  db.restart();
+  const reopened = db.chat();
+  await assert.rejects(reopened.send('other', 'Another note', ok), /Unanswered #1/);
+  await assert.rejects(reopened.send('unanswered', 'Look up gliders', ok), /already used/);
+  assert.equal(reopened.resolve(1).text, 'uncertain');
+  assert.deepEqual(reopened.unanswered(), []);
+  assert.deepEqual(reopened.receipt(), { ownerSeq: 1, replySeq: 2, outcome: 'erased', execution: 'uncertain' });
+  assert.throws(() => reopened.resolve(1), /No unanswered/);
+  assert.equal((await reopened.send('other', 'Another note', ok)).reply.role, 'assistant');
+});
+
+test('erasure during a pending turn removes content but cannot admit or accept a late reply', async t => {
+  const db = fixture(t);
+  const a = db.chat();
+  const b = db.chat();
+  let finish;
+  const request = a.send('first', 'Auburn kite', () => new Promise(resolve => { finish = resolve; }));
+  b.remember('fact', 1, 'Auburn');
+  b.erase(1);
+  assert.deepEqual(b.resume().unanswered, [1]);
+  assert.equal(b.sharing(1).eligible, false);
+  await assert.rejects(b.send('next', 'New turn', ok), /Unanswered #1/);
+  b.resolve(1);
+  await b.send('next', 'New turn', ok);
+  finish('Late auburn content');
+  await assert.rejects(request, /stale response/);
+  assert.equal(a.receipt(1).execution, 'uncertain');
+  assert.deepEqual(a.memories(), []);
+  assert.doesNotMatch(JSON.stringify([a.sync(), a.context()]), /auburn/i);
 });
 
 test('typed stops and an interrupted runtime survive restart without fallback or replay', async t => {
