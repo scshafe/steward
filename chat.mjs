@@ -201,8 +201,7 @@ if (!readOnly && !lock) {
       console.log(JSON.stringify(mode === '--sharing' ? chat.sharing(seq) : chat.receipt(seq)));
     } else await runTerminal(chat);
   } finally {
-    chat?.close();
-    lock?.close();
+    try { chat?.close(); } finally { lock?.close(); }
   }
 }
 
@@ -245,10 +244,30 @@ async function runTerminal(chat) {
     controller.abort();
     input.close();
   }
+  function inputError() {
+    process.exitCode = 1;
+    interrupt();
+  }
+  input.once('error', inputError);
   input.once('SIGINT', interrupt);
   process.once('SIGINT', interrupt);
   process.once('SIGTERM', interrupt);
-  if (view) {
+  try {
+    if (view) follow = startFollowing();
+    await interact(chat, input, controller, prompt);
+  } finally {
+    // Breaking readline's async iterator does not reliably close a controlling
+    // TTY. Stop callbacks before closing SQLite or releasing writer ownership.
+    clearInterval(follow);
+    input.close();
+    process.stdin.pause();
+    input.off('error', inputError);
+    input.off('SIGINT', interrupt);
+    process.off('SIGINT', interrupt);
+    process.off('SIGTERM', interrupt);
+  }
+
+  function startFollowing() {
     let after;
     function advance(page) {
       after = page.bookmark ?? page.cursor;
@@ -257,7 +276,7 @@ async function runTerminal(chat) {
     }
     show(`Following after cursor ${opening.cursor}.`);
     advance(opening);
-    follow = setInterval(() => {
+    return setInterval(() => {
       // Avoid overwriting a partially typed command or its wrapped lines.
       if (input.line) return;
       try {
@@ -277,6 +296,9 @@ async function runTerminal(chat) {
       }
     }, 500);
   }
+}
+
+async function interact(chat, input, controller, prompt) {
   let requested = false;
   function respond(snapshot, text) {
     if (!pi) return offlineReply(snapshot);
