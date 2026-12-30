@@ -1,7 +1,8 @@
 # A Mac window is not a session lease
 
 **Design, not a service or integration.** [M1](../apps/macos/README.md) has
-only invented events in memory. M2 will exercise both sides with local fakes.
+only invented events in memory. The [M2 Swift rehearsal](../apps/macos/REHEARSAL.md)
+exercises client state and an in-process fake host separately from that window.
 No network dependency, SSH, account discovery, Tailscale configuration, change
 to a running terminal or permission for a live adapter follows from this design.
 
@@ -84,6 +85,10 @@ conflicting resource effects across sessions, not just writes in one tab.
 ## M2: a deterministic link and restart rehearsal
 
 **The following is the proposed client contract, not Pi wire protocol.**
+The rehearsal covers versioned handoff, read recovery, provisional content,
+per-window anchors, separate history grants and simulated controller loss.
+It does not implement authentication, encrypted storage, full snapshot recovery,
+network monitoring, timers, OS window restoration or a persistent host.
 
 1. Locally restore the window, scoped draft, reading anchor, permitted cache,
    and separate pending receipts. Display last confirmed sync, not a false
@@ -112,7 +117,10 @@ conflicting resource effects across sessions, not just writes in one tab.
    Preserve unsent drafts and unmatched receipts independently. A newly
    authenticated view must not turn a fork or restore into an implicit resume.
 5. Before explicit Send, persist a stable submission ID, session scope, expected
-   head and immutable draft version. Separate `unsent`, `submitting`, `accepted`,
+   head and immutable draft version. Retire that version and create a new
+   editable draft atomically with the receipt, before transport. A callback
+   for submission A cannot read, overwrite or resend later draft B. Separate
+   `unsent`, `submitting`, `accepted`,
    `settled`, `rejected` and `unknown`. Once dispatch is possible, never return
    that draft to an automatic outbox. On disconnect, loss of response or crash,
    inspect `Status(id)` read-only. A missing result is not proof of non-delivery.

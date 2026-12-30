@@ -43,7 +43,7 @@ struct ReadRequest {
     let lookup: Admission?
 }
 
-enum HistoryGrant { case currentConnection, allowOffline }
+enum HistoryGrant { case withheld, currentConnection, allowOffline }
 
 struct ReplayPage {
     let requestID: UUID

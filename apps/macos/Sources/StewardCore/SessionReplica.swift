@@ -4,6 +4,7 @@ import Foundation
 // receive snapshots, not copies of the journal or authority to execute work.
 final class SessionReplica {
     enum Connection { case offline, reconnecting, connected }
+    enum Interruption { case sleep, wifi, privateRoute }
     struct Presentation {
         let connection: Connection
         let attention: Bool
@@ -31,7 +32,8 @@ final class SessionReplica {
     private var image: Image
     private let save: (Data) throws -> Void
     private var connection = Connection.offline
-    private var grant: HistoryGrant?
+    private var grant = HistoryGrant.withheld
+    private var interruptions: Set<Interruption> = []
     private var inFlight: ReadRequest?
     private var writerReady = false
     private var fault: ReplicaError?
@@ -55,7 +57,7 @@ final class SessionReplica {
     var cursor: Int { image.timeline.cursor }
     var draft: Draft { image.draft }
     private var visible: Bool {
-        fault == nil && grant != nil && (connection == .connected || grant == .allowOffline)
+        fault == nil && grant != .withheld && (connection == .connected || grant == .allowOffline)
     }
     private var canSubmit: Bool {
         visible && connection == .connected && inFlight == nil && writerReady && image.pending == nil
@@ -64,7 +66,7 @@ final class SessionReplica {
 
     func presentation(in window: String) -> Presentation {
         Presentation(connection: connection, attention: fault != nil || image.pending?.status == .unknown
-                     || (connection == .connected && !writerReady),
+                     || (connection == .connected && (!writerReady || !visible)),
                      historyVisible: visible, events: visible ? image.timeline.events : [],
                      provisional: visible ? image.timeline.provisional : [],
                      anchor: visible ? image.timeline.anchor(in: window) : nil,
@@ -100,11 +102,23 @@ final class SessionReplica {
         inFlight = nil
         writerReady = false
         connection = .offline
-        if grant != .allowOffline { grant = nil }
+        if grant != .allowOffline { grant = .withheld }
+    }
+
+    // Order-independent path and sleep signals. Only the last recovery edge
+    // starts a read; repeated notifications cannot start competing streams.
+    func setInterruption(_ reason: Interruption, active: Bool) throws -> ReadRequest? {
+        if active {
+            interruptions.insert(reason)
+            disconnect()
+            return nil
+        }
+        guard interruptions.remove(reason) != nil, interruptions.isEmpty else { return nil }
+        return try requestRead()
     }
 
     func expireHistoryAccess() {
-        grant = nil
+        grant = .withheld
         inFlight = nil
         writerReady = false
     }
@@ -113,10 +127,10 @@ final class SessionReplica {
     // wakeups; a request carries no text and cannot reissue an admission.
     func requestRead() throws -> ReadRequest? {
         guard fault == nil else { throw ReplicaError.unavailable }
-        guard inFlight == nil else { return nil }
+        guard inFlight == nil, interruptions.isEmpty else { return nil }
         if connection == .offline {
             connection = .reconnecting
-            grant = nil
+            grant = .withheld
         }
         let request = ReadRequest(stream: image.stream, after: cursor, lookup: image.pending?.admission)
         inFlight = request
@@ -134,7 +148,13 @@ final class SessionReplica {
                 throw ReplicaError.invalidHistory
             }
             try commit { next in
-                try next.timeline.apply(page.changes, through: page.head)
+                if page.grant == .withheld {
+                    // Status-only reads can settle a receipt, never import text
+                    // or advance the history cursor to an unseen high-water mark.
+                    guard page.changes.isEmpty else { throw ReplicaError.invalidHistory }
+                } else {
+                    try next.timeline.apply(page.changes, through: page.head)
+                }
                 if let receipt = page.receipt {
                     guard receipt.admission == read.lookup, receipt.admission == next.pending?.admission,
                           receipt.status != .unknown else { throw ReplicaError.invalidHistory }
@@ -144,14 +164,14 @@ final class SessionReplica {
                 next.advertisedHead = page.head
             }
         } catch {
-            grant = nil
+            grant = .withheld
             writerReady = false
             fault = error as? ReplicaError ?? .checkpoint
             throw error
         }
-        if cursor < page.head {
+        if page.grant != .withheld && cursor < page.head {
             connection = .reconnecting
-            grant = nil
+            grant = .withheld
             return try requestRead()
         }
         connection = .connected
@@ -170,7 +190,7 @@ final class SessionReplica {
             // A failed acknowledgement might follow a successful replacement.
             // Never overwrite it with this instance's possibly older copy.
             disconnect()
-            grant = nil
+            grant = .withheld
             fault = .checkpoint
             throw ReplicaError.checkpoint
         }

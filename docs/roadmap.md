@@ -17,8 +17,9 @@ review of layout, interaction, accessibility and reading position on a Mac.
 
 ## M2 · Persistence and reconnect, simulated first
 
-Implement the [session and restart rehearsal](mac-sessions.md) with an offline
-fake manager, simulated streaming and tool events, persistent unsent drafts,
+The [portable Swift rehearsal](../apps/macos/REHEARSAL.md) is in progress
+alongside M1 native verification. Exercise the [session contract](mac-sessions.md)
+with an offline fake manager, simulated streaming and tool events, persistent unsent drafts,
 privacy-aware local caching, ordered catch-up and independent execution receipts.
 Exit: loss of Wi-Fi, private network, sleep, client or server restart and a
 second reader cannot drop data silently, duplicate a writer or resend uncertain
@@ -33,7 +34,9 @@ the host; no provider profile on the Mac. Before protected live integration,
 independently verify [owner isolation and recovery](owner-protection.md),
 [interface contracts](protection-contracts.md), policy and account controls.
 Coordinate access, installation and any backend proposal with the existing
-coordinator through the owner. Approval is separate from coordination.
+coordinator through the owner. Approval is separate from coordination. Require
+four distinct decisions: isolated adapter testing, authenticated live reads,
+provider invocation and narrowly scoped external writes. No step grants the next.
 
 ## M4 · Projects and native workspace
 

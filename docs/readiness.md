@@ -10,6 +10,23 @@ UI study. The checks below concern the protocol, rehearsals and terminal, not
 a verified Mac build, reconnection service or deployment. Keep the known
 recovery and identity requirements in force for protected integration.
 
+### Mac review boundary
+
+- [x] At `4c46bb8`, independent review agreed with the proposed distinction
+  between a server-owned Pi runtime, a personal conversation and a reconnecting
+  reader. Package and preview script review is not native execution evidence.
+- [ ] Verify an owner-visible Mac build, launch independent of the initiating
+  connection, keyboard behavior, layout, reading positions and accessibility.
+- [ ] Independently repeat the [M2 client rehearsal](../apps/macos/REHEARSAL.md).
+  Its simulated grants, status and writer controls do not authenticate a host.
+- [ ] Before protected integration, retain the outstanding recovery checks below,
+  independently establish durable, unambiguous rejection receipts and verify
+  that each mutation is bound to the exact authorized reservation. A missing
+  acknowledgement is not proof of rejection. The Mac rehearsal makes no change
+  to these prerequisites.
+- [ ] Separately authorize isolated adapter testing, authenticated live reads,
+  provider invocation and scoped external writes. A local UI test grants none.
+
 ## Independent review and follow-up
 
 Independent review of `3423b67` confirmed the 38 baseline tests and `dev check .`

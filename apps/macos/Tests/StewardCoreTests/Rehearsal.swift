@@ -64,9 +64,9 @@ final class FictionalHost {
     func read(_ request: ReadRequest, limit: Int = 4) throws -> ReplayPage {
         guard request.stream == stream else { throw ReplicaError.wrongStream }
         let receipt = request.lookup.flatMap { receipts[$0.id] }
+        let history = grant == .withheld ? [] : Array(changes.dropFirst(request.after).prefix(limit))
         return ReplayPage(requestID: request.id, stream: stream, epoch: epoch, head: changes.count,
-                          changes: Array(changes.dropFirst(request.after).prefix(limit)),
-                          receipt: receipt, grant: grant, writerReady: active != nil)
+                          changes: history, receipt: receipt, grant: grant, writerReady: active != nil)
     }
 
     func claim() throws -> Writer {
