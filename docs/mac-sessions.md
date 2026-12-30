@@ -2,7 +2,8 @@
 
 **Design, not a service or integration.** [M1](../apps/macos/README.md) has
 only invented events in memory. The [M2 Swift rehearsal](../apps/macos/REHEARSAL.md)
-exercises client state and an in-process fake host separately from that window.
+now drives the Development lab in that window. The [one-session plan](development-session.md)
+separates this from a process-isolated Linux drill and a future approved handoff.
 No network dependency, SSH, account discovery, Tailscale configuration, change
 to a running terminal or permission for a live adapter follows from this design.
 

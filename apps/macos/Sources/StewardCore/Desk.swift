@@ -36,8 +36,8 @@ public struct Event: Identifiable, Equatable {
     }
 }
 
-// One ordered event list; no separate terminal history, submission queue or runtime.
-// Anchor and disclosure state live outside the view hierarchy that changes modes.
+// One ordered event list per session. The optional Development lab takes its
+// rows, draft and reading anchor from the replica, never from the sample list.
 public struct Conversation: Identifiable {
     public let id: String
     public let origin: Origin
@@ -49,7 +49,10 @@ public struct Conversation: Identifiable {
     public var mode = Mode.chat
     private var localAnchor: Event.ID?
     public var anchor: Event.ID? {
-        get { if let exercise { return exercise.view.anchor }; return localAnchor }
+        get {
+            if let exercise { return exercise.view.anchor }
+            return localAnchor
+        }
         set {
             if exercise == nil { localAnchor = newValue }
             else if let id = newValue { exercise?.pin(id) }
@@ -120,8 +123,8 @@ public struct Conversation: Identifiable {
         return true
     }
 
-    // Literal, synchronous and entirely fictional. A real submission needs
-    // durable status and uncertainty handling, not a transport plugged in here.
+    // The lab hands off a versioned draft. Other samples remain synchronous.
+    // Neither route can invoke a model or execute the input.
     public mutating func postDemo(at time: String) {
         guard canPost else { return }
         if exercise != nil {

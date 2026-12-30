@@ -60,7 +60,7 @@ final class DevelopmentTests: XCTestCase {
         XCTAssertEqual(session.draft, "Unsent")
     }
 
-    func testReaderCannotInferSendFromWorkerOrRevokeAfterHandoff() throws {
+    func testReaderCannotInferSendFromWorkerAndRevocationBlocksAdmission() throws {
         let host = FictionalHost()
         let writer = try host.claim()
         let client = try ScratchCheckpoint().open(host.stream, fresh: true)

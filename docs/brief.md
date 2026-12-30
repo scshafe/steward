@@ -4,9 +4,14 @@ Steward is a self-hosted personal chief of staff. One conversation follows the
 owner between phone and computer. The owner describes a goal, can see who is
 working on it, and returns to the same conversation for decisions and results.
 
-## Current priority: Mac first
+## Current priority: develop Steward through Steward
 
-Build a [native Mac conversation window](../apps/macos/README.md) before iOS.
+Deliver the [one-session development milestone](development-session.md) before
+additional polish, personal orchestration or iOS. Preserve the identity, history,
+Pi branch, project and constraints of the selected conversation across client
+updates. Rehearse with invented data first; no live handoff is authorized.
+
+Build a [native Mac conversation window](../apps/macos/README.md).
 Chat, structured Terminal and adjustable Split are projections of one session.
 The Mac must stay open through connectivity loss; drafts, reading position and
 missed events must survive reconnect without replaying uncertain requests.

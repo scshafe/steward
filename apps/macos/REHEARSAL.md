@@ -14,17 +14,23 @@ swift test --filter HandoffTests
 swift test --filter ReplayTests
 swift test --filter LinkTests
 swift test --filter ControllerTests
+swift test --filter DevelopmentTests
 ```
 
-`swift test` runs all four plus the M1 tests. On the Linux runner this builds
-portable Swift only. Native builds and preview access are separately coordinated.
+`swift test` runs these plus the M1 tests. On Linux the additional
+`DevelopmentPipeTests` uses Node 24 and the repository fixtures for an
+[offline process-boundary drill](../../docs/development-session.md). The Mac app
+and its tests need no Node runtime. Native builds and preview access are
+separately coordinated.
 
 ## What a window would see
 
 `SessionReplica` in `Sources/StewardCore` is the single serialized model for a
 session. A presentation is a value for a **window**, not a queue of actions.
-Its rows use the same `Event` type and Markdown renderer inputs as M1. The
-application shell has not switched to this model yet.
+The [Development lab](README.md#first-test-one-development-conversation) now
+uses the same `Event` type and Markdown renderer inputs as M1. It deliberately
+allows offline display of its fictional rows until permission is withdrawn.
+The other examples remain independent, static M1 sessions.
 
 | Point in the drill | Conversation | Composer | Receipt / attention |
 | --- | --- | --- | --- |
@@ -52,7 +58,9 @@ application shell has not switched to this model yet.
 - **Replay:** acknowledge only the contiguous applied position, not the observed
   head. Persist changes, receipts and anchors together before requesting another
   page. Append provisional text, replace tool snapshots, replace final content
-  in place and remove erased rows. Ignore known duplicate identities. Stop on
+  in place and remove erased rows. Ignore only matching duplicates within a
+  page or verifiable against a retained insertion. Unverifiable overlaps stop
+  rather than retaining old payloads solely for comparison. Stop on
   gaps, wrong scope, contradictory identity, regressed epoch/head or invalid
   transitions. There is no automatic snapshot replacement on conflict yet.
 - **Visibility:** connection, attention, permission to display history and the
@@ -68,7 +76,8 @@ application shell has not switched to this model yet.
 
 ### Deliberate limits
 
-`Tests/StewardCoreTests/Rehearsal.swift` owns the fictional host, delivery pump
+`Sources/StewardCore/FictionalHost.swift` is shared by the UI lab and model
+tests. `Tests/StewardCoreTests/Rehearsal.swift` owns the test delivery pump
 and scratch file. Tests use invented text, atomic file replacement in a private
 temporary directory, and reconstruction of a new client from disk. The host
 restart is an in-process fault, not real process or machine recovery. The
@@ -78,8 +87,7 @@ The fixture models one serialized caller and uses synthetic grants and final
 outcomes; it does not authenticate them. A presentation's local draft assumes
 an unlocked device. Never use the fixture for private data or a real outbox.
 
-Before native wiring: verify the M1 build and choose an explicit, fictional
-simulation entry point. Bind all windows to one isolated model owner, use a
+Before live wiring: verify the native build and the fictional simulation. Bind all windows to one isolated model owner, use a
 bounded store off the rendering path, coalesce provisional redraws, and test
 expiry against an already visible window. Real cache scope, offline retention,
 key custody, lock behavior and any automatic background activity require review.
