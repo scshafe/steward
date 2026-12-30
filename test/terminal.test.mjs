@@ -29,12 +29,19 @@ const live = ['--live', resolve('fixtures/pi-sdk.mjs'), '--no-overage-confirmed'
 
 test('opening previews are bounded; either side of an out-of-order turn finds its full source', async t => {
   const { root } = pilot(t);
-  const chat = new Conversation(join(root, 'source.sqlite'));
+  const path = join(root, 'source.sqlite');
+  const chat = new Conversation(path);
   t.after(() => chat.close());
   let release;
   const text = 'A long description '.repeat(35) + 'full text here';
   const inFlight = chat.send('first', text, () => new Promise(resolve => { release = resolve; }));
-  await chat.send('other', 'Another topic', () => 'Another reply');
+  // Reproduce the layout of a legacy transcript from before serialization.
+  const legacy = new DatabaseSync(path);
+  legacy.exec(`
+    INSERT INTO messages(clientId, role, text) VALUES ('other', 'owner', 'Another topic');
+    INSERT INTO messages(replyTo, role, text) VALUES (2, 'assistant', 'Another reply');
+  `);
+  legacy.close();
   const opening = chat.resume();
   assert.deepEqual(opening.unanswered, [1]);
   assert.deepEqual(chat.receipt(1), { ownerSeq: 1, replySeq: null, outcome: 'unanswered' });
@@ -51,6 +58,79 @@ test('opening previews are bounded; either side of an out-of-order turn finds it
   assert.deepEqual(chat.turn(4).map(row => row.text), [null, null]);
   assert.equal(chat.receipt(1).outcome, 'erased');
   assert.equal(chat.receipt(4).outcome, 'not-found');
+});
+
+test('simultaneous desktop launches admit one writer; death releases ownership, not the turn', async t => {
+  const { root, dir, path, run } = pilot(t);
+  const candidates = Array.from({ length: 4 }, (_, index) => {
+    const child = spawn(process.execPath, ['chat.mjs', dir, ...live], {
+      env: { PI_CODING_AGENT_DIR: join(root, 'fictional-profile') }, timeout: 15000,
+    });
+    t.after(() => { if (child.exitCode === null && !child.signalCode) child.kill('SIGKILL'); });
+    const exit = once(child, 'close');
+    let output = '';
+    child.stdout.on('data', chunk => { output += chunk; });
+    child.stderr.on('data', chunk => { output += chunk; });
+    const ready = Promise.race([once(child.stdout, 'data'), exit]);
+    child.stdin.on('error', () => {}); // a losing writer exits without reading
+    child.stdin.write(`/send entry-${index} Interrupt fixture\n`);
+    return { child, exit, ready, index, output: () => output };
+  });
+  await Promise.all(candidates.map(c => c.ready));
+  const writers = candidates.filter(c => c.output().includes('Steward · live'));
+  assert.equal(writers.length, 1);
+  const [winner] = writers;
+  for (const loser of candidates.filter(c => c !== winner)) {
+    assert.deepEqual(await loser.exit, [1, null]);
+    assert.match(loser.output(), /Another writer owns/);
+    assert.doesNotMatch(loser.output(), /thinking|Interrupt fixture/);
+  }
+  while (!winner.output().includes('thinking')) await once(winner.child.stdout, 'data');
+  assert.equal(statSync(`${path}.writer`).mode & 0o077, 0);
+  assert.equal(JSON.parse(run(['--status'], []).stdout).outcome, 'unanswered');
+  assert.match(run(['--view'], ['/turn 1']).stdout, /Unanswered #1/);
+  const overlap = run(live, ['New request', '/resolve 1']);
+  assert.match(overlap.stderr, /Another writer owns/);
+  assert.doesNotMatch(overlap.stdout, /thinking|Interrupt fixture/);
+  winner.child.kill('SIGKILL');
+  assert.deepEqual(await winner.exit, [null, 'SIGKILL']);
+
+  // The lock file persists. No PID check, lease expiry, orphan replay or
+  // deletion of the lock file is needed for a new writer to inspect the DB.
+  assert.equal(existsSync(`${path}.writer`), true);
+  const blocked = run(live, ['New request', '/resolve 1', 'Buffered request']);
+  assert.equal(blocked.status, 1);
+  assert.match(blocked.stdout, /Unanswered #1.*Nothing sent/);
+  assert.doesNotMatch(blocked.stdout, /thinking/);
+  const recovered = run(live, ['/turn 1', '/resolve 1', '/send fresh New request']);
+  assert.equal(recovered.status, 0, recovered.stderr);
+  assert.equal(recovered.stdout.match(/thinking…/g)?.length, 1);
+  const duplicate = run(live, [`/send entry-${winner.index} Interrupt fixture`]);
+  assert.doesNotMatch(duplicate.stdout, /thinking/);
+  const reader = new Conversation(path, { readOnly: true });
+  assert.deepEqual(reader.history().map(m => m.text), ['Interrupt fixture', 'uncertain', 'New request', 'Noted.']);
+  reader.close();
+});
+
+test('an idle offline writer excludes other writers and ignores stale lock file age', async t => {
+  const { dir, path, run } = pilot(t);
+  const child = spawn(process.execPath, ['chat.mjs', dir], { env: {}, timeout: 10000 });
+  const exit = once(child, 'close');
+  await once(child.stdout, 'data');
+  const second = run([], ['Unwanted message']);
+  assert.equal(second.status, 1);
+  assert.match(second.stderr, /Another writer owns/);
+  assert.equal(run(['--view'], []).status, 0);
+  child.stdin.end('/quit\n');
+  assert.deepEqual(await exit, [0, null]);
+  assert.equal(run([], ['After close']).status, 0);
+  const reader = new Conversation(path, { readOnly: true });
+  assert.deepEqual(reader.history().map(m => m.text), ['After close', 'Saved #1.']);
+  reader.close();
+  rmSync(`${path}.writer`);
+  symlinkSync(path, `${path}.writer`);
+  assert.notEqual(run([], ['Do not follow linked lock']).status, 0);
+  assert.equal(run(['--status'], []).status, 0);
 });
 
 test('wrong terminal mode refuses a store before any input, including an unclassified transcript', async t => {

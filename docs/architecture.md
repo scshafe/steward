@@ -7,13 +7,19 @@ before deciding what happens to the proposed change.
 
 ## Implemented: local owner conversation
 
-`chat.mjs` opens one `conversation.sqlite` in an owner-only directory. Two
-local clients can share that file. `src/conversation.mjs` owns the transcript,
+`chat.mjs` opens one `conversation.sqlite` in an owner-only directory. One
+writer and local read-only companions can share it. `src/conversation.mjs` owns the transcript,
 search and owner memory; the journal below owns the task lifecycle. The tables
 share a database so a change and its notification commit together. This is a
 trusted local prototype, **not** authentication or a shared filesystem protocol.
 Don't give the database to a project, runtime or remote device.
 
+- Before opening the conversation, a desktop writer acquires `BEGIN IMMEDIATE`
+  on a separate empty `conversation.sqlite.writer` file. The OS releases the
+  lock on close or death. File existence, age and process IDs never establish
+  ownership. Never unlink an active lock. Read-only companions and status checks
+  do not need that lock. This coordinates cooperating terminals on one local
+  filesystem; it is neither identity verification nor a distributed lease.
 - The first writer records `live` or `offline`, not the SDK path or spending
   confirmation. The terminal refuses to switch modes or adopt an unmarked
   nonempty transcript. A local `--view` client opens SQLite read-only, without
@@ -28,10 +34,12 @@ Don't give the database to a project, runtime or remote device.
   `respond` outside the transaction. It receives the bounded snapshot and
   complete current text. A live input over 32,000 UTF-16 units stays in local
   history with a permission stop instead of sending a truncated question.
-  A reply references its input sequence, even if another client spoke first.
-  A stable opaque ID with identical text returns the original exchange; any
-  other reuse fails. A crash can leave an unanswered message. Reopening shows
-  it, never replays it. `/resolve N` explicitly closes an unanswered input
+  Stable IDs are checked before admission. An identical duplicate returns the
+  original input and any reply; conflicting reuse fails. In that same short
+  write transaction a new ID is refused if an unanswered input exists. No
+  waiting queue is created. Future authenticated clients must submit through
+  this check, not run independent runtimes or retry on disconnect. Reopening
+  never replays work. `/resolve N` explicitly closes an unanswered input
   with an uncertain stop and fences late results. The adapter can return a
   typed stop (`permission`, `quota`, `authentication`, `uncertain`). Unexpected
   failures record only `uncertain`, never raw diagnostics. There is no provider
@@ -53,18 +61,43 @@ Don't give the database to a project, runtime or remote device.
   `/tasks` is the latest event per task; only `decision` needs a choice.
   `/task ID` shows the evidence. `/decide ID review-seq accept|decline` names
   the journal event, **not** a sync cursor or transcript sequence.
+- `/compose` assigns a per-draft label for preview or cancellation. The preview
+  issues a fresh submission label. Additional text invalidates that review.
+  A confirmed draft goes directly to `send`, never through the command parser.
+  EOF and cancellation discard any unconfirmed draft. This protects composition,
+  not arbitrary input pasted at the normal command prompt.
 - The terminal's explicit `/delegate ID project brief` submits just those three
   fields. Text in a reply, retrieved history, memory or summary is never parsed
   as a command. No automatic dispatch, policy change or deployment follows.
 
 ### Working context, search and memory
 
+Local storage is not permission to include text in a model request. A live
+request gets the current validated input and a projection of **eligible**
+prior sources. `context_turns` records a scope only in the same transaction as
+an accepted assistant reply. The `context_sources` view requires both halves
+to remain intact. Historical rows predating this policy receive no implicit
+grants. Offline grants cannot be used in a live snapshot.
+
+- Oversized input stops locally before snapshot construction. Authentication,
+  permission, capacity and uncertain stops get no grant. An unanswered input
+  is visible to its own invocation only; resolution does not authorize sharing.
+  This does not prove an interrupted request never reached the provider.
+- Recent history, excerpt source rows, full-text matches and both relevant
+  and recent memories use the same scope and source check. A memory follows
+  its current citation. Erasing either half revokes eligibility for the pair.
+  Local inspection, search, recovery and owner-only sync are independent.
+- A live snapshot excludes journal data. The worker also checks live scope and
+  lists allowed reference fields explicitly. This is provenance filtering,
+  not detection of material a user independently retypes as a new message.
+
 `src/context.mjs` compacts on append. When the tail exceeds 16 messages or
-8,000 UTF-16 units it rolls the older prefix into an extractive summary, leaving
-about half the budget for new messages. Each summary cites a disjoint inclusive
-source range. The last three (up to 1,024 units each), recent messages, up to
-12 memory previews and 12 task statuses (decisions first) form the working
-snapshot. At turn time, up to eight literal query terms retrieve four ranked
+8,000 UTF-16 units it records the older prefix as a disjoint range, leaving
+about half the budget for new messages. At read time the last three ranges
+produce eligible excerpts (up to 1,024 units each); old cached text is never
+trusted. The snapshot also includes recent messages and up to 12 cited memory
+previews. Only the local display and offline responder see task statuses.
+At turn time, up to eight literal query terms retrieve four ranked
 excerpts outside the tail (up to 480 units each). Up to six of the 12 memory
 slots favor related entries over recency. Recall reads the current FTS indexes;
 it does not create another persistent copy. A single oversized message is

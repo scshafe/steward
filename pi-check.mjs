@@ -15,11 +15,12 @@ const pi = piChat(sdk, confirmation);
 const check = await pi.check();
 if (!check.ready) throw new Error(`Pi preflight stopped: ${check.stop}. No prompt sent.`);
 console.log('Pi reports ChatGPT subscription access and Astra 6.3 Max support. No prompt sent.');
+console.log('Allowance and spending controls are unverified. Subscription access is not a billing cap.');
 
 async function verifyContinuity(path) {
   const locker = randomUUID().slice(0, 8);
   const beacon = randomUUID().slice(0, 8);
-  const open = () => new Conversation(path, { maxMessages: 4 });
+  const open = () => new Conversation(path, { terminalMode: 'live', maxMessages: 4 });
   let chat = open();
   try {
     const note = await chat.send('note', `The box identifier is ${locker}.`, () => 'Recorded.');

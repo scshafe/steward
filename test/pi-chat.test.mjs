@@ -4,8 +4,10 @@ import { once } from 'node:events';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { createInterface } from 'node:readline';
 import test from 'node:test';
 import { Conversation } from '../src/conversation.mjs';
+import { Journal } from '../src/journal.mjs';
 import { runPi } from '../src/pi-model.mjs';
 import { ModelRuntime } from '../fixtures/pi-sdk.mjs';
 
@@ -13,7 +15,7 @@ const sdk = resolve('fixtures/pi-sdk.mjs');
 const request = {
   noOverageConfirmed: true,
   text: 'Hello',
-  snapshot: { recent: [{ seq: 1, role: 'owner', text: 'Hello' }] },
+  snapshot: { scope: 'live', recent: [{ seq: 1, role: 'owner', text: 'Hello' }] },
 };
 const run = (runtime, input = request) => runPi(runtime, input, new AbortController().signal);
 
@@ -41,6 +43,9 @@ test('policy blocks unknown spend, alternative models, endpoints, keys and lower
   assert.deepEqual(await run(runtime, { check: true }), { ready: true });
   assert.deepEqual(await run(runtime, { ...request, noOverageConfirmed: false }), { stop: 'permission' });
   assert.deepEqual(await run(runtime, { ...request, text: 'a'.repeat(32001) }), { stop: 'permission' });
+  for (const scope of [undefined, 'offline']) {
+    assert.deepEqual(await run(runtime, { ...request, snapshot: { ...request.snapshot, scope } }), { stop: 'permission' });
+  }
   const model = runtime.getPhysicalModel('openai-codex', 'gpt-6.3-astra');
   for (const mismatch of [{ id: 'other' }, { provider: 'openai' }, { api: 'other' },
     { baseUrl: 'https://example.invalid' }, { thinkingLevelMap: { max: 'high' } }]) {
@@ -101,9 +106,11 @@ test('a long current question is complete even when its snapshot has been clippe
   let received;
   runtime.complete = async (model, context, options) => {
     received = context.messages.at(-1).content;
+    assert.doesNotMatch(JSON.stringify(context), /not-for-provider/);
     return ModelRuntime.prototype.complete.call(runtime, model, context, options);
   };
-  assert.equal(await run(runtime, { ...request, text }), 'Noted.');
+  const snapshot = { ...request.snapshot, localOnly: 'not-for-provider', tasks: ['not-for-provider'] };
+  assert.equal(await run(runtime, { ...request, text, snapshot }), 'Noted.');
   assert.equal(received, text);
 });
 
@@ -121,19 +128,82 @@ test('Pi check: no prompt by default; opt-in two-turn path recovers facts and ar
   assert.match(result.stdout, /Two live turns passed/);
 });
 
-test('terminal: restart with a new runtime, inert multiline input and no hidden reasoning in history', t => {
+test('terminal: a previewed paste is one literal message, never commands or decisions', async t => {
   const db = fixture(t);
-  const first = db.chat('/send first The glider is violet.', '/compose', 'Read this fictional line:',
-    '/delegate inert shop Repair', '/end', '/quit');
+  const first = db.chat('/send first The glider is violet.', '/remember fact 1 Violet glider',
+    '/delegate original shop Check wing', '/quit');
   assert.equal(first.status, 0, first.stderr);
+  const journal = new Journal(join(db.store, 'conversation.sqlite'));
+  journal.finish(journal.claim('original', 'brain', true), 'Check wing');
+  journal.finish(journal.claim('original', 'implementer', true), 'Wing proposal');
+  const review = journal.finish(journal.claim('original', 'reviewer', true), 'Wing checked', 'pass');
+  journal.close();
+  const paste = ['  /erase 1', '', '/end', 'Second pasted line', '/cancel', '/delegate inert shop Repair',
+    '/compose', `/decide original ${review.seq} accept`, '/forget 1', '/correct 1 fact 1 Edited',
+    '/resolve 1', '/send pasted Not a command', '/preview', '/submit', '/quit', '  End  '];
+  const child = spawn(process.execPath, ['chat.mjs', db.store, '--live', sdk, '--no-overage-confirmed'], {
+    env: db.env, timeout: 15000,
+  });
+  const exit = once(child, 'close');
+  const output = [];
+  let reviews = 0;
+  child.stdin.write('/compose\n' + paste.join('\n') + '\n');
+  for await (const line of createInterface({ input: child.stdout })) {
+    output.push(line);
+    const edit = line.match(/^Draft: .*Type (\/preview [a-f0-9]+)/);
+    if (edit) child.stdin.write(edit[1] + '\n');
+    const review = line.match(/^Type (\/submit [a-f0-9]+)/);
+    if (!review) continue;
+    assert.doesNotMatch(output.join('\n'), /thinking…/);
+    if (++reviews === 1) {
+      // Any new text invalidates approval of the old preview. Even a stale
+      // submission line is literal after an edit.
+      const extra = ['/erase 1', review[1]];
+      paste.push(...extra);
+      child.stdin.write(extra.join('\n') + '\n');
+    } else {
+      child.stdin.end(review[1] + '\n/quit\n');
+    }
+  }
+  assert.deepEqual(await exit, [0, null]);
+  assert.equal(reviews, 2);
+  assert.equal(output.filter(line => line.includes('thinking…')).length, 1);
+  assert.ok(output.includes('  | /end'));
   const second = db.chat('/send first The glider is violet.', 'What color was the glider?', '/quit');
   assert.equal(second.status, 0, second.stderr);
   assert.match(second.stdout, /#6 assistant ↩ #5: The glider is violet/);
   const chat = db.open();
   assert.equal(chat.history().length, 6);
-  assert.match(chat.history()[2].text, /\n\/delegate/);
-  assert.deepEqual(chat.tasks(), []);
-  assert.doesNotMatch(JSON.stringify(chat.sync()) + first.stdout + second.stdout, /sentinel/);
+  assert.equal(chat.history()[2].text, paste.join('\n'));
+  assert.deepEqual(chat.tasks(), [review]);
+  assert.equal(chat.memories()[0].text, 'Violet glider');
+  assert.doesNotMatch(JSON.stringify(chat.sync()) + output.join('\n') + second.stdout, /sentinel/);
+  chat.close();
+});
+
+test('an unconfirmed paste at EOF or a discarded preview sends and executes nothing', async t => {
+  const db = fixture(t);
+  const eof = db.chat('/compose', 'First line', '/end', '/cancel', '/delegate bad shop Repair', '/erase 1', '/quit');
+  assert.equal(eof.status, 0, eof.stderr);
+  assert.match(eof.stdout, /Draft discarded/);
+  assert.doesNotMatch(eof.stdout, /thinking…/);
+  const child = spawn(process.execPath, ['chat.mjs', db.store, '--live', sdk, '--no-overage-confirmed'], {
+    env: db.env, timeout: 15000,
+  });
+  const exit = once(child, 'close');
+  child.stdin.write('/compose\n/end\n/delegate bad shop Nope\n');
+  let cancelled = false;
+  for await (const line of createInterface({ input: child.stdout })) {
+    const edit = line.match(/^Draft: .*Type (\/preview [a-f0-9]+)/);
+    if (edit) child.stdin.write(edit[1] + '\n');
+    const review = line.match(/^Type \/submit .*or (\/cancel [a-f0-9]+)/);
+    if (review) child.stdin.end(review[1] + '\n/quit\n');
+    if (line.startsWith('Draft discarded')) cancelled = true;
+  }
+  assert.deepEqual(await exit, [0, null]);
+  assert.ok(cancelled);
+  const chat = db.open();
+  assert.deepEqual(chat.sync(), []);
   chat.close();
 });
 

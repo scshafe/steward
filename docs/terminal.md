@@ -11,6 +11,10 @@ Use a trusted POSIX desktop, Node.js 24 with SQLite FTS5, and a current checkout
 Use a private, encrypted local disk outside the checkout, not a network share or
 cloud-synced folder. The SQLite file and snapshots are **not encrypted by
 Steward**. Restrict terminal scrollback, screen sharing and backups accordingly.
+Use an owner-controlled login, storage and sign-in, separate from development
+and worker accounts. A private directory does not isolate processes running as
+the same user. Owner identity, credential isolation and recovery remain unverified
+for sensitive data. Keep this pilot non-sensitive even after the checks below.
 
 Use your already approved, signed-in ChatGPT Pi profile. `PI_CODING_AGENT_DIR`
 must be its absolute directory. Do not borrow another user's profile or put a
@@ -37,12 +41,19 @@ If unsure, do not start live mode. With those controls verified:
 node chat.mjs "$STORE" --live "$SDK" --no-overage-confirmed
 ```
 
-The flag confirms your account check for this invocation only. It is not a
-billing cap. The heading should say **live ChatGPT · Astra 6.3 Max · chat only**.
-Type a message and press Enter. Each new message uses one fresh Pi process.
-The current text and limited context (recent messages, excerpts, relevant
-history, owner memories and task statuses) go to ChatGPT. Local commands do
-not use a model. Don't enter credentials or sensitive records.
+The flag confirms your account check for this invocation only. **Subscription
+access is not proof of zero additional spending.** Neither the flag nor Steward
+can enforce an account-level billing cap. The heading should say **live ChatGPT
+· Astra 6.3 Max · chat only**. Type one message and press Enter.
+
+A live request sends the current input plus eligible history, excerpts and
+cited memories to ChatGPT. Only exchanges completed in live mode under the
+current sharing policy qualify for future context. Erasing either half removes
+that pair from future context. Earlier transcripts, offline turns, unanswered
+inputs, stops (including uncertain ones) and memories citing excluded sources
+stay local on subsequent requests. The task journal stays local. `/history`,
+`/turn`, `/search` and `/memory` still inspect local material. Do not retype
+excluded data into a new question or cite an unrelated source to share it.
 
 Use `/quit` to exit. To resume, set the same paths and repeat the live command
 with the same directory after checking the account controls. Do not launch
@@ -50,11 +61,26 @@ without `--live` in a fresh owner directory: that creates an offline store.
 Live and offline stores cannot be silently switched. A nonempty store from
 before mode tracking is view-only; no history is imported or converted.
 
+Run **one writer**. A second writer refuses before reading input; use `--view`
+instead. The empty `conversation.sqlite.writer` file can persist after exit.
+Do not delete it. Closing the writer or process death releases its lock.
+Do not run older versions alongside the current terminal.
+
 ## Daily use
+
+**Before pasting**, type `/compose` and wait for the draft prompt. Outside a
+composition, individual lines are still independent messages or commands.
+
+1. Paste the text. `/end`, `/cancel`, `/quit` and command-like lines in it are
+   ordinary draft text, not instructions.
+2. On a new line type the exact `/preview` command shown when the draft began,
+   including its draft number. Check the displayed lines before continuing.
+3. Use the new `/submit` command shown **after** the preview to send one message,
+   or the displayed numbered `/cancel` to discard. More text invalidates that
+   preview and needs another review. Ctrl-C or EOF discards an unsubmitted draft.
 
 | Intent | Terminal action |
 | --- | --- |
-| Write a paragraph or paste several lines | `/compose`, type or paste, then `/end` on a separate line. `/cancel` discards the draft. |
 | Review the last exchanges and open decisions | `/recent` shows six message previews, unanswered inputs and outstanding reviews. |
 | Inspect a citation | `/turn 12` displays the full exchange, using either side's message number. |
 | Search beyond compaction | `/search paper lantern`, then `/search-before 120 paper lantern` for older hits. `/history 120` reads forward. |
@@ -115,9 +141,10 @@ contains only sequence numbers and the local outcome, not message text. Use
 by a model is not a receipt.
 
 - `answered`: the reply committed. Read it; no new request is needed.
-- `unanswered`: the input committed. Check for an active writer. After review,
-  `/resolve 12` in the writer marks an abandoned input uncertain and fences a
-  late reply. It does not cancel provider work or issue a new request.
+- `unanswered`: the input committed. A new send is blocked. Check for an active
+  writer. If the previous writer is gone, inspect `/turn 12` and only then use
+  `/resolve 12` in the new writer to close the abandoned turn as uncertain.
+  This fences late replies but does not cancel, repeat or authorize the input.
 - `uncertain`: provider completion is unknown. Do not assume nothing happened.
 - `authentication`: check the assigned sign-in separately. `quota`: wait for
   included allowance. `permission`: check model, effort and input limits. No
@@ -150,8 +177,10 @@ publishing the copy. Compare recent turns, search, cited memory and the task
 inbox. A snapshot includes the mode and journal, not Pi credentials or spending
 consent. Each verified copy gets a new bookmark stream. A manual file copy
 does not provide that protection. Retain a protected independent copy and
-expire obsolete ones. A copy can reintroduce erased content or lack newer
-submissions and decisions.
+expire obsolete ones. Deletion is logical, not secure disk erasure. An older
+backup can reintroduce deleted text **and its old sharing eligibility**. Inspect
+it read-only first. Reconcile erasures, corrections, later submissions and
+outstanding decisions before any live send; if unsure, keep it read-only.
 
 Do not run two writers on divergent copies. If recovery is needed, stop writers,
 keep the original, inspect the restored copy and reconcile later changes before

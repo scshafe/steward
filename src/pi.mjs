@@ -2,6 +2,7 @@ import { fork } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
+import { maxInputUnits } from './chat-policy.mjs';
 
 export const liveFlag = '--no-overage-confirmed';
 
@@ -15,7 +16,7 @@ export function piChat(sdk, confirmation) {
   return {
     check: () => invoke(sdk, profile, { check: true }),
     respond(snapshot, text, signal) {
-      if (!noOverageConfirmed || text.length > 32000) return { stop: 'permission' };
+      if (!noOverageConfirmed || snapshot?.scope !== 'live' || text.length > maxInputUnits) return { stop: 'permission' };
       return invoke(sdk, profile, { snapshot, text, noOverageConfirmed }, signal);
     },
   };

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { clearLine, createInterface, cursorTo } from 'node:readline';
-import { Conversation } from './src/conversation.mjs';
-import { privateStore } from './src/private-store.mjs';
+import { Conversation, PendingTurnError } from './src/conversation.mjs';
+import { claimWriter, privateStore } from './src/private-store.mjs';
 import { liveFlag, piChat } from './src/pi.mjs';
 
 const readHelp = `/recent   /turn message-number   /history [after-message]   /changes [cursor]
@@ -9,7 +9,7 @@ const readHelp = `/recent   /turn message-number   /history [after-message]   /c
 /memory [phrase]   /tasks   /task ID   /help   /quit`;
 const help = `Type a line to save it, or /send ID text to use a stable retry ID.
 ${readHelp}
-/compose then /end on its own line to send multiple lines as one message, or /cancel
+/compose before pasting; use the displayed draft number to preview, then submit or cancel
 /remember fact|inference message-number text    /resolve unanswered-message-number
 /correct ID fact|inference message-number text  /forget ID   /erase message-number
 /delegate ID project brief   /decide ID review-seq accept|decline`;
@@ -61,7 +61,7 @@ function split(line) {
 const advice = {
   quota: 'Subscription limit. Wait for included capacity; do not switch providers or buy credits.',
   authentication: 'Check the assigned Pi sign-in outside Steward before reopening.',
-  permission: 'Check the pinned model, Max effort, chat-only policy and 32,000-character input limit.',
+  permission: 'Check the pinned model, Max effort, chat-only policy and 32,000 UTF-16 unit input limit.',
   uncertain: 'The provider outcome is unknown. Inspect the saved turn; do not automatically resend.',
 };
 
@@ -98,6 +98,31 @@ function displayContext(chat) {
   }
 }
 
+// No fixed line in a paste can switch the terminal back to command mode.
+// The review number is fresh *after* the preview; any edit invalidates it.
+function draftPrompt(input, lines = [], review = false) {
+  const id = randomUUID().slice(0, 8);
+  if (review) {
+    const text = lines.join('\n');
+    show(`Preview: ${lines.length} lines, ${text.length} UTF-16 units. Nothing sent.`);
+    for (const line of lines) show(`  | ${line}`);
+    show(`Type /submit ${id} to send one message or /cancel ${id} to discard. More text cancels review.`);
+  } else {
+    show(`Draft: all lines are text. Type /preview ${id} to review or /cancel ${id} to discard.`);
+  }
+  input.setPrompt(review ? 'review> ' : '... ');
+  return { id, lines, review };
+}
+
+async function submit(chat, id, text, respond) {
+  const { message: owner, reply } = await chat.send(id, text, respond);
+  message(owner);
+  if (reply) message(reply);
+  if (reply?.role === 'stop' && Object.hasOwn(advice, reply.text)) show(advice[reply.text]);
+  if (!reply) show(`Unanswered. Inspect /turn ${owner.seq} before any new request.`);
+  return !reply || reply.role === 'stop' ? 'stopped' : 'answered';
+}
+
 async function handle(chat, line, respond) {
   const [command, args] = split(line);
   const [id, rest] = split(args);
@@ -131,17 +156,10 @@ async function handle(chat, line, respond) {
       return show(`Erased #${args}, its reply and linked memories.`);
     case '/delegate': return event(chat.delegate(id, key, body));
     case '/decide': return event(chat.decide(id, number(key), body));
-    default: {
-      if (line.startsWith('/') && command !== '/send') throw new Error('Unknown command. Try /help.');
-      const { message: owner, reply } = command === '/send'
-        ? await chat.send(id, rest, respond)
-        : await chat.send(randomUUID(), line, respond);
-      message(owner);
-      if (reply) message(reply);
-      if (reply?.role === 'stop' && Object.hasOwn(advice, reply.text)) show(advice[reply.text]);
-      if (!reply) show(`Unanswered. Inspect /turn ${owner.seq} before any new request.`);
-      return !reply || reply.role === 'stop' ? 'stopped' : 'answered';
-    }
+    case '/send': return submit(chat, id, rest, respond);
+    default:
+      if (line.startsWith('/')) throw new Error('Unknown command. Try /help.');
+      return submit(chat, randomUUID(), line, respond);
   }
 }
 
@@ -155,20 +173,29 @@ if (!dir || dir.startsWith('-') || (!view && !status && process.argv.length !== 
 const pi = mode === '--live' ? piChat(argument, confirmation) : null;
 process.umask(0o077);
 const path = privateStore(dir, { create: !view && !status });
-const chat = new Conversation(path, view || status ? { readOnly: true } : { terminalMode: pi ? 'live' : 'offline' });
-let follow;
-try {
-  if (status) console.log(JSON.stringify(chat.receipt(argument === undefined ? undefined : number(argument))));
-  else await runTerminal();
-} finally {
-  clearInterval(follow);
-  chat.close();
+const readOnly = view || status;
+const lock = readOnly ? null : claimWriter(path);
+if (!readOnly && !lock) {
+  console.error('Another writer owns this conversation. Use --view or close that writer. Nothing sent.');
+  process.exitCode = 1;
+} else {
+  let chat;
+  try {
+    chat = new Conversation(path, readOnly ? { readOnly } : { terminalMode: pi ? 'live' : 'offline' });
+    if (status) console.log(JSON.stringify(chat.receipt(argument === undefined ? undefined : number(argument))));
+    else await runTerminal(chat);
+  } finally {
+    chat?.close();
+    lock?.close();
+  }
 }
 
-async function runTerminal() {
+async function runTerminal(chat) {
+  let follow;
   const label = view ? 'read-only viewer · no model'
     : pi ? 'live ChatGPT · Astra 6.3 Max · chat only' : 'local preview · no model or dispatch';
   console.log(`Steward · ${label} · /help for commands`);
+  if (pi) show('Non-sensitive pilot only. Subscription access is not a billing cap. Use /compose before pasting.');
   // A reconnect starts at the supplied bookmark, not at today's previews.
   // Never emit previews from a different store before validating the mark.
   let opening;
@@ -245,36 +272,50 @@ async function runTerminal() {
   prompt();
   for await (const line of input) {
     if (controller.signal.aborted) break;
-    let command = line.trim();
+    const command = line.trim();
+    let composed;
     if (draft) {
-      if (command === '/end' || command === '/cancel') {
-        // A pasted line beginning with a slash is still data, not a command.
-        command = command === '/end' ? `/send ${randomUUID()} ${draft.join('\n')}` : '';
+      if (draft.review && line === `/submit ${draft.id}`) {
+        composed = draft.lines.join('\n');
         draft = undefined;
         input.setPrompt('you> ');
       } else {
-        draft.push(line);
-        command = '';
+        if (line === `/cancel ${draft.id}`) {
+          draft = undefined;
+          input.setPrompt('you> ');
+          show('Draft discarded. Nothing sent.');
+        } else if (!draft.review && line === `/preview ${draft.id}`) {
+          draft = draftPrompt(input, draft.lines, true);
+        } else {
+          draft.lines.push(line);
+          if (draft.review) draft = draftPrompt(input, draft.lines);
+        }
+        prompt();
+        continue;
       }
     } else if (!view && command === '/compose') {
-      draft = [];
-      input.setPrompt('... ');
-      command = '';
+      draft = draftPrompt(input);
+      prompt();
+      continue;
     } else if (command === '/quit') break;
     requested = false;
     try {
-      if (command && await handle(chat, command, view ? null : respond) === 'stopped' && pi) {
+      // Submit the reviewed text directly, never through the command parser.
+      const result = composed !== undefined ? await submit(chat, randomUUID(), composed, respond)
+        : command && await handle(chat, command, view ? null : respond);
+      if (result === 'stopped' && pi) {
         show('Stopped. No retry or fallback. Review the turn before starting a new session.');
         process.exitCode = 1;
         break;
       }
     } catch (error) {
       show(`Error: ${error.message}`);
-      if (requested) {
+      if (requested || error instanceof PendingTurnError) {
         process.exitCode = 1;
         break;
       }
     }
     prompt();
   }
+  if (draft) show('Draft discarded. Nothing sent.');
 }
