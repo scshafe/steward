@@ -73,7 +73,8 @@ async function main() {
     Date.now() < cfg.readUntil && cfg.readUntil <= Date.now() + 86400000);
   const readerDir = dirname(cfg.client), workerDir = dirname(cfg.worker);
   check(lstatSync(readerDir).gid !== lstatSync(workerDir).gid);
-  check(cfg.witness && cfg.gatewayUid !== cfg.workerUid);
+  check(cfg.witness && cfg.gatewayUid !== cfg.workerUid && typeof cfg.exercise === 'boolean');
+  if (cfg.exercise) check(action === 'initialize' && cfg.readUntil - Date.now() <= 1800000);
   store = journal(cfg.directory, cfg.stream, action === 'initialize', cfg.witness);
   desk = controller(store, cfg);
   process.once('SIGTERM', () => shutdown(true));

@@ -38,7 +38,8 @@ The manager only allows access during a bounded operator-approved window.
 
 Only a separately reviewed connected bundle with `StewardPreviewOnly=false`
 reads `~/Library/Application Support/Steward/connection.json` containing
-`host`, `port`, `user`, `stream` (uppercase UUID). The private folder (0700)
+`host`, `port`, `user`, `stream` (uppercase UUID), `purpose` (`development`
+for the connected app, `rehearsal` only for the fixed check). The private folder (0700)
 also holds `device` and `known_hosts` (0600; host alias `steward-desktop`).
 The SSH child uses a fixed command, batch mode, no agent, multiplexing or
 shared configuration. The device key's custody and loss plan need separate
@@ -95,10 +96,10 @@ not proof that an external effect succeeded.
    `candidate.jsonl`, `manifest.json`. Record the manifest digest independently.
    Re-capture external evidence and run `verify` before admission. Never expose
    custody to the worker; stage only the manifest and candidate copy separately.
-3. Manager config: `stream,directory,witness,client,worker,gatewayUid,workerUid,
+3. Manager config: `stream,directory,witness,client,worker,gatewayUid,workerUid,exercise,
    readUntil,sendUntil`. Use separate private 0700 store directories, the two
    socket paths, distinct positive UIDs and UTC epoch milliseconds. Read window
-   at most 24 hours; start with `sendUntil:0`. Worker config: `stream,worker,
+   at most 24 hours; start with `sendUntil:0`, `exercise:false`. Worker config: `stream,worker,
    managerUid,lock,manifest,manifestHash,worktreeHash,externalHash,file,scope,
    until`. `file` is the staged copy; start in the attested working directory.
    Recompute and check inventory hashes before starting. Authorize read-only
@@ -147,3 +148,16 @@ resources after inspection. No automatic repair or stale lock deletion.
 Offline checks: `node --test`, `dev check .`, and in `apps/macos`, `swift test`.
 `DesktopSessionTests` drives the actual manager over pipes on Linux. It does
 not test SSH, Keychain, service installation, a live SDK or a real worktree.
+
+### Separate synthetic Mac link check
+
+Use only a new `exercise:true` manager (30-minute maximum), separately
+isolated `fixtures/desktop-link-worker.mjs` with `stream,worker,managerUid,until`
+and a distinct `purpose:rehearsal` device enrollment. Never mount the SDK or
+worktree. The manager accepts one fixed sample, even on the rejection path.
+Build `Checks/LinkCheck.swift` with the same `DesktopLink.swift` and
+`StewardCore` as the app. `prepare` creates the encrypted bookmark without
+connecting. `send-sample` explicitly submits once and exits while streaming.
+Launch `inspect` in a new process after completion to check the original receipt
+and draft. Never repeat `send-sample` on an interrupted check. This test does
+not exercise the separate Pi fault matrix or grant live access.

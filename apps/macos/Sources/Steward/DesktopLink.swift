@@ -6,6 +6,8 @@ import Darwin
 enum LinkError: Error { case configuration, locked, offline, invalid }
 
 struct Enrollment: Decodable {
+    enum Purpose: String, Decodable { case rehearsal, development }
+    let purpose: Purpose
     let host: String
     let user: String
     let port: Int
@@ -14,7 +16,7 @@ struct Enrollment: Decodable {
         FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Application Support/Steward", isDirectory: true)
     }
-    static func load() throws -> Self? {
+    static func load(for purpose: Purpose = .development) throws -> Self? {
         let file = folder.appendingPathComponent("connection.json")
         guard FileManager.default.fileExists(atPath: file.path) else { return nil }
         for url in [folder, file, folder.appendingPathComponent("device"), folder.appendingPathComponent("known_hosts")] {
@@ -27,7 +29,8 @@ struct Enrollment: Decodable {
         }
         let data = try Data(contentsOf: file)
         let config = try JSONDecoder().decode(Self.self, from: data)
-        guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+        guard config.purpose == purpose,
+              let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               object["stream"] as? String == config.stream.uuidString,
               config.host.range(of: #"\A[A-Za-z0-9][A-Za-z0-9.-]{0,252}\z"#, options: .regularExpression) != nil,
               config.user.range(of: #"\A[a-z_][a-z0-9_-]{0,31}\z"#, options: .regularExpression) != nil,

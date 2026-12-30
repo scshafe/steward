@@ -6,7 +6,7 @@ import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { controller } from '../src/desktop/controller.mjs';
+import { controller, sample } from '../src/desktop/controller.mjs';
 import { bodyHash, journal, uuid } from '../src/desktop/journal.mjs';
 import { frames } from '../src/desktop/transport.mjs';
 import { history, inspectTree, digest, restrict, verifyAdvance } from '../src/desktop/pi.mjs';
@@ -96,12 +96,12 @@ test('sealed operator evidence binds export leaf, all forks, instructions, workt
   assert.throws(() => prepare('verify', cfg));
   assert.deepEqual(readFileSync(source), jsonl(entries));
 });
-function fixture(t, writable = true) {
+function fixture(t, writable = true, exercise = false) {
   const dir = mkdtempSync(join(tmpdir(), 'fictional-workspace-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const stream = uuid(), store = journal(dir, stream, true);
   const calls = [], now = { value: 1 };
-  const host = controller(store, { sendUntil: 5, readUntil: 10 }, () => now.value);
+  const host = controller(store, { sendUntil: 5, readUntil: 10, exercise }, () => now.value);
   const push = frame => host.backend.receive({ epoch: 1, ...frame });
   host.backend.start(message => calls.push(message));
   push({ action: 'ready', checkpoint: marker, writable });
@@ -111,6 +111,19 @@ function fixture(t, writable = true) {
   const command = q('submit', 0, { lookup, text: 'New fictional instruction' });
   return { dir, stream, store, host, client, calls, now, push, q, lookup, command };
 }
+
+test('connection exercise only ever persists its one fixed input', t => {
+  const { store, client, command, q, calls } = fixture(t, true, true);
+  assert(client.request(q('claim')).composing);
+  assert.throws(() => client.request(command));
+  assert(!store.hasDecision());
+  const lookup = { ...command.lookup, digest: bodyHash(sample) };
+  assert.equal(client.request({ ...command, lookup, text: sample }).receipt.status, 'accepted');
+  assert.throws(() => client.request({ ...command, lookup: { ...lookup, id: uuid() }, text: sample }));
+  assert.equal(calls.length, 2);
+  assert.equal(store.head(), 1);
+  store.close(false);
+});
 
 test('a lost reply and competing reader cannot repeat an admission; a client swap leaves the runtime alone', t => {
   const { dir, stream, store, host, client, calls, push, q, lookup, command } = fixture(t);

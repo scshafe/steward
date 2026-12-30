@@ -2,12 +2,15 @@ import { bodyHash, check, exact, identifier, position, uuid } from './journal.mj
 
 // The transport authenticates a single enrolled reader. A composing lease
 // requires a fresh gesture on that connection and expires with the channel.
-export function controller(store, { readUntil, sendUntil = 0 }, now = Date.now) {
+export const sample = 'Run the fictional paper kite check.';
+export function controller(store, { readUntil, sendUntil = 0, exercise = false }, now = Date.now) {
+  check(typeof exercise === 'boolean');
   let writer, agent, busy, failure = store.held, progress = '', ready = false;
   let binding = store.checkpoint;
   let enabled = false;
   const authorized = () => now() < readUntil;
-  const writable = () => authorized() && now() < sendUntil && agent && !failure && ready && enabled;
+  const writable = () => authorized() && now() < sendUntil && agent && !failure && ready && enabled
+    && (!exercise || !store.hasDecision());
   const stop = () => { failure = true; writer = agent = undefined; progress = ''; };
   const backend = {
     start(send) {
@@ -69,6 +72,8 @@ export function controller(store, { readUntil, sendUntil = 0 }, now = Date.now) 
           exact(q.lookup, ['id', 'epoch', 'base', 'digest']);
           const { id, epoch, base } = q.lookup;
           check(base === q.after && writer === channel && !failure && q.lookup.digest === bodyHash(q.text));
+          // Rehearsal bounds apply before even a refusal could record text.
+          if (exercise) check(q.text === sample && !store.hasDecision() && base === store.head() && epoch === store.epoch);
           const dispatch = store.decide(id, epoch, base, q.text, !!writable());
           if (dispatch) {
             busy = id;

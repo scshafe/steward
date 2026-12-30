@@ -105,6 +105,7 @@ export function journal(dir, stream, create = false, witnessDir) {
     // leaves the binding incomplete and forces inspection, never auto-adoption.
     return {
       stream, epoch, head, pending, held, checkpoint: initial.checkpoint,
+      hasDecision: () => !!db.prepare('SELECT 1 FROM decisions LIMIT 1').get(),
       seed(kind, text) {
         check(!held && !info().checkpoint);
         add(kind, text);
