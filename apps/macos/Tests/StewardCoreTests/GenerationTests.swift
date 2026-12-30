@@ -3,6 +3,25 @@ import XCTest
 @testable import StewardCore
 
 final class GenerationTests: XCTestCase {
+    func testSidebarPreviewAndAnchorUseDistinctLifetimes() throws {
+        var desk = Desk()
+        let index = desk.sessions.count - 1
+        desk.select(index)
+        desk.sessions[index].draft = "Unsent"
+        let captured = desk.sessions[index]
+        desk.select(0)
+        XCTAssertFalse(desk.sessions[index].acceptsEditor(captured))
+        desk.select(index)
+        desk.sessions[index].updateDraft("Late", from: captured)
+        let editor = desk.sessions[index]
+        desk.sessions[index].preview = true
+        desk.sessions[index].updateDraft("", from: editor)
+        XCTAssertEqual(desk.sessions[index].draft, "Unsent")
+        let menu = try XCTUnwrap(desk.sessions[index].exercise)
+        desk.sessions[index].anchor = 1
+        desk.sessions[index].simulate(.dropNextAck, from: menu)
+        XCTAssertTrue(try XCTUnwrap(desk.sessions[index].exercise).dropNextAck)
+    }
     private func fixture() -> FictionalHost {
         let host = FictionalHost()
         host.publish(.insert(.answer, time: "09:00", text: "First"))

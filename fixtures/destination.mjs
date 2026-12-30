@@ -20,17 +20,17 @@ export function fictionalDestination(path) {
       return handle;
     },
     verify: handle => receipts.get(handle),
-    change(action, args) {
+    change(action, args, reservation) {
       if (action === 'reconcile' && !issued.has(args[1])) throw new Error('Unverified evidence');
-      return changeEffect(path, action, args);
+      return changeEffect(path, action, args, reservation);
     },
   };
 }
 
 // These are distinct, witnessed transactions. A lost result cannot erase
 // the earlier admission, and a resolution never dispatches anything.
-function changeEffect(path, action, [id, value]) {
-  const db = openStore(path);
+function changeEffect(path, action, [id, value], reservation) {
+  const db = openStore(path, { reservation });
   try {
     trackChanges(db);
     return transaction(db, () => {

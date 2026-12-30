@@ -16,6 +16,11 @@ A provider or tool action is never part of a launch, health check or reconnect.
 
 ## What exists now
 
+The [desktop implementation](desktop-wire.md) adds a separate persistent
+manager, worker, restricted gateway, handoff verifier and native client.
+The preview uses that client's state machine offline. Deployment, active
+conversation parity, witnessed recovery and the live exit test remain gates.
+
 1. **Native rehearsal.** `apps/macos/Sources/StewardCore/DevelopmentExercise.swift`
    puts `SessionReplica` behind **Development lab**. Chat, Terminal and Split
    use its projected rows, composer, receipts and anchors. A deterministic clock

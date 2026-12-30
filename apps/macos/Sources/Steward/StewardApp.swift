@@ -7,10 +7,22 @@ struct StewardApp: App {
     @State private var desk = Desk()
     @State private var searchRequest = 0
     @State private var composeRequest = 0
+    @State private var demo = false
+    @State private var mode: Mode = .split
 
     var body: some Scene {
         Window("Steward", id: "desk") {
-            Workspace(desk: $desk, searchRequest: searchRequest, composeRequest: composeRequest)
+            Group {
+                if demo {
+                    Workspace(desk: $desk, searchRequest: searchRequest, composeRequest: composeRequest)
+                        .toolbar { Button("Back to development") { demo = false } }
+                } else {
+                    DevelopmentWindow(mode: $mode, composeRequest: composeRequest) {
+                        desk.select(desk.sessions.count - 1)
+                        demo = true
+                    }
+                }
+            }
                 .frame(minWidth: 960, minHeight: 560)
                 .tint(.tide)
                 .environment(\.openURL, OpenURLAction { _ in .discarded })
@@ -24,12 +36,13 @@ struct StewardApp: App {
         .commands {
             SidebarCommands()
             CommandMenu("Session") {
-                Button("Chat") { desk.sessions[desk.selected].mode = .chat }.keyboardShortcut("1")
-                Button("Terminal") { desk.sessions[desk.selected].mode = .terminal }.keyboardShortcut("2")
-                Button("Split") { desk.sessions[desk.selected].mode = .split }.keyboardShortcut("3")
+                Button("Chat") { select(.chat) }.keyboardShortcut("1")
+                Button("Terminal") { select(.terminal) }.keyboardShortcut("2")
+                Button("Split") { select(.split) }.keyboardShortcut("3")
                 Divider()
-                Button("Find Session") { searchRequest += 1 }.keyboardShortcut("f")
+                Button("Find Session") { searchRequest += 1 }.keyboardShortcut("f").disabled(!demo)
                 Button("Focus Composer") { composeRequest += 1 }.keyboardShortcut("l")
+                if demo {
                 Button("Previous Session") { desk.select(desk.selected - 1) }
                     .disabled(desk.selected == 0).keyboardShortcut("[")
                 Button("Next Session") { desk.select(desk.selected + 1) }
@@ -41,8 +54,13 @@ struct StewardApp: App {
                     .keyboardShortcut(.downArrow, modifiers: [.option, .command])
                 Button("Jump to Latest") { desk.sessions[desk.selected].move(by: desk.sessions[desk.selected].events.count) }
                     .keyboardShortcut("j")
+                }
             }
         }
+    }
+
+    private func select(_ value: Mode) {
+        if demo { desk.sessions[desk.selected].mode = value } else { mode = value }
     }
 }
 

@@ -1,0 +1,86 @@
+// One foreground process under the host supervisor, never started by a client.
+import { chmodSync, lstatSync, realpathSync } from 'node:fs';
+import { dirname } from 'node:path';
+import { createServer } from 'node:net';
+import { once } from 'node:events';
+import { journal, check, position } from './journal.mjs';
+import { controller } from './controller.mjs';
+import { send, write, frames, settings, verifyPeer } from './transport.mjs';
+
+const peers = new Set(), servers = [];
+let store, desk, worker, stopping = false;
+async function listen(path, uid, handle) {
+  // Different private, manager-owned setgid directories grant traversal to
+  // the dedicated gateway and the worker respectively, never to both.
+  const dir = dirname(path), st = lstatSync(dir);
+  check(realpathSync(dir) === dir && st.isDirectory() && st.uid === process.getuid() &&
+    (st.mode & 0o7777) === 0o2710 && !lstatSync(path, { throwIfNoEntry: false }));
+  const server = createServer(socket => {
+    peers.add(socket);
+    socket.on('error', () => socket.destroy());
+    socket.once('close', () => peers.delete(socket));
+    verifyPeer(socket, uid).then(() => {
+      check(!stopping);
+      return handle(socket);
+    }).catch(() => socket.destroy());
+  });
+  servers.push(server);
+  server.maxConnections = 8;
+  server.listen(path);
+  await once(server, 'listening');
+  check(lstatSync(path).gid === st.gid);
+  chmodSync(path, 0o660);
+  server.on('error', () => shutdown(false));
+}
+
+async function client(socket) {
+  const channel = desk.connect();
+  socket.setTimeout(20000, () => socket.destroy());
+  try {
+    for await (const request of frames(socket)) await send(socket, channel.request(request));
+  } finally { channel.close(); socket.destroy(); }
+}
+
+async function runtime(socket) {
+  check(!worker && !store.held);
+  worker = socket;
+  try {
+    desk.backend.start(command => write(socket, command));
+    for await (const frame of frames(socket)) desk.backend.receive(frame);
+  } finally {
+    desk.backend.lost();
+    socket.destroy();
+    // No replacement worker is admitted in this process.
+  }
+}
+
+function shutdown(planned) {
+  if (stopping) return;
+  stopping = true;
+  for (const server of servers) server.close();
+  for (const socket of peers) socket.destroy();
+  const clean = planned && desk?.clean();
+  store?.close(clean);
+  process.exitCode = clean ? 0 : 1;
+}
+
+async function main() {
+  process.umask(0o077);
+  const [, , action, path] = process.argv;
+  check(process.getuid() !== 0 && process.argv.length === 4 && ['initialize', 'serve'].includes(action));
+  const cfg = settings(path);
+  check(position(cfg.readUntil) && position(cfg.sendUntil) && cfg.sendUntil <= cfg.readUntil &&
+    Date.now() < cfg.readUntil && cfg.readUntil <= Date.now() + 86400000);
+  const readerDir = dirname(cfg.client), workerDir = dirname(cfg.worker);
+  check(lstatSync(readerDir).gid !== lstatSync(workerDir).gid);
+  check(cfg.witness && cfg.gatewayUid !== cfg.workerUid);
+  store = journal(cfg.directory, cfg.stream, action === 'initialize', cfg.witness);
+  desk = controller(store, cfg);
+  process.once('SIGTERM', () => shutdown(true));
+  process.once('SIGINT', () => shutdown(true));
+  if (!store.held) await listen(cfg.worker, cfg.workerUid, runtime);
+  await listen(cfg.client, cfg.gatewayUid, client);
+  setTimeout(() => shutdown(true), Math.max(0, cfg.readUntil - Date.now())).unref();
+}
+
+main().catch(() => { shutdown(false); process.stderr.write('Desktop service unavailable; verify configuration and custody.\n'); });

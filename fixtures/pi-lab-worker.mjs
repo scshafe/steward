@@ -101,6 +101,9 @@ function inspect(db, manifest, pi, ai) {
   assert.equal(ai.contentText(next.content), stopText);
   assert.equal(reply.stopReason, 'stop');
   assert.equal(failed.stopReason, 'error');
+  assert.equal(failed.errorMessage, 'Synthetic 503');
+  assert.equal(ai.contentText(failed.content), '');
+  assert.equal(finals[2].text, '');
   assert.equal(reply.thinkingLevel, 'high');
   assert.equal(read(candidate), bytes);
   assert.equal(read(source), original);

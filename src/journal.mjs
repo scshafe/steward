@@ -8,9 +8,9 @@ const nextRole = { queued: 'brain', assigned: 'implementer', proposed: 'reviewer
 export class Journal {
   #db;
 
-  constructor(path, { readOnly = false } = {}) {
+  constructor(path, { readOnly = false, reservation } = {}) {
     const shared = path instanceof DatabaseSync;
-    this.#db = shared ? path : openStore(path, { readOnly });
+    this.#db = shared ? path : openStore(path, { readOnly, reservation });
     this.#db.exec('PRAGMA busy_timeout = 5000');
     if (readOnly) return;
     this.#db.exec(`

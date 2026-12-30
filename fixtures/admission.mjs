@@ -1,6 +1,7 @@
 // Read-only preflight for the fictional owner channel. The real transitions
 // still enforce their own invariants. A validation result is never a permit.
 import { required } from '../src/store.mjs';
+import { maxInputUnits } from '../src/chat-policy.mjs';
 import { withLocal } from './protected-backup.mjs';
 
 function number(n) {
@@ -26,6 +27,7 @@ export function preflight(path, expected, action, args) {
     switch (action) {
       case 'send':
       case 'abandon': {
+        if (value.length > maxInputUnits || !value.isWellFormed()) throw new Error('Invalid message size or encoding');
         const prior = db.prepare('SELECT seq, text FROM messages WHERE clientId = ?').get(id);
         if (prior) {
           if (prior.text !== value) throw new Error('Message ID already used');

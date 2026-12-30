@@ -133,7 +133,8 @@ public struct DevelopmentExercise {
         checkpoint.lock.lock(); defer { checkpoint.lock.unlock() }
         guard !stopped, !hidden, id != view.anchor else { return }
         do { try client.pin(id, in: "desk") } catch ReplicaError.staleCallback { return } catch { stopped = true }
-        refresh()
+        // A scroll changes neither the reader grant nor the composition.
+        view = client.presentation(in: "desk", origin: origin)
     }
 
     mutating func submit() {
