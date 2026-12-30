@@ -1,5 +1,6 @@
 import { lstatSync, mkdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 
 // Both the terminal and snapshot tool run as the local owner. Never repair
 // permissions silently or follow a symlink in place of a store or its DB.
@@ -11,10 +12,31 @@ export function privateStore(dir, { create = false } = {}) {
     throw new Error('Choose your own private directory (mode 0700)');
   }
   const path = join(dir, 'conversation.sqlite');
+  if (!privateFile(path) && !create) throw new Error('No conversation in that directory');
+  return path;
+}
+
+function privateFile(path) {
   const file = lstatSync(path, { throwIfNoEntry: false });
-  if (!file && !create) throw new Error('No conversation in that directory');
   if (file && (!file.isFile() || file.nlink !== 1 || (file.mode & 0o077) || file.uid !== process.getuid())) {
     throw new Error('Expected a private, regular database file');
   }
-  return path;
+  return file;
+}
+
+// A separate empty SQLite file holds the OS writer lock. Never remove it or
+// guess at ownership from a PID or deadline. Close or process death releases
+// the reservation without blocking reads or transactions on the real store.
+export function claimWriter(path) {
+  const sidecar = `${path}.writer`;
+  privateFile(sidecar);
+  const lock = new DatabaseSync(sidecar);
+  try {
+    lock.exec('PRAGMA busy_timeout = 0; BEGIN IMMEDIATE');
+    return lock;
+  } catch (error) {
+    lock.close();
+    if (error.errcode === 5) return null; // SQLITE_BUSY
+    throw error;
+  }
 }

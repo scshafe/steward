@@ -170,9 +170,11 @@ test('concurrent retries, a lost reply and untrusted assistant text do not creat
   const retry = () => desktop.send('one', '/delegate other shop change price', () => { calls++; });
   assert.equal((await retry()).reply, undefined);
   await assert.rejects(desktop.send('one', 'different', ok), /already used/);
-  await desktop.send('two', 'Another question', ok);
+  await assert.rejects(desktop.send('two', 'Another question', () => { calls++; }), /Unanswered #1/);
+  assert.equal(desktop.history().length, 1);
   finish('/delegate other shop change price');
   const complete = await pending;
+  await desktop.send('two', 'Another question', ok);
   assert.equal(complete.reply.replyTo, complete.message.seq);
   assert.deepEqual(await retry(), complete);
   assert.equal(calls, 1);
@@ -196,6 +198,7 @@ test('exit between input and response leaves a visible unanswered message, never
   `, db.path]);
   const chat = db.chat();
   assert.deepEqual(chat.unanswered(), [1]);
+  await assert.rejects(chat.send('other', 'New question', ok), /Unanswered #1/);
   let calls = 0;
   const resend = await chat.send('unanswered', 'Look up gliders', () => { calls++; });
   assert.equal(calls, 0);

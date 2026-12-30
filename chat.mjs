@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { clearLine, createInterface, cursorTo } from 'node:readline';
-import { Conversation } from './src/conversation.mjs';
-import { privateStore } from './src/private-store.mjs';
+import { Conversation, PendingTurnError } from './src/conversation.mjs';
+import { claimWriter, privateStore } from './src/private-store.mjs';
 import { liveFlag, piChat } from './src/pi.mjs';
 
 const readHelp = `/recent   /turn message-number   /history [after-message]   /changes [cursor]
@@ -155,17 +155,25 @@ if (!dir || dir.startsWith('-') || (!view && !status && process.argv.length !== 
 const pi = mode === '--live' ? piChat(argument, confirmation) : null;
 process.umask(0o077);
 const path = privateStore(dir, { create: !view && !status });
-const chat = new Conversation(path, view || status ? { readOnly: true } : { terminalMode: pi ? 'live' : 'offline' });
-let follow;
-try {
-  if (status) console.log(JSON.stringify(chat.receipt(argument === undefined ? undefined : number(argument))));
-  else await runTerminal();
-} finally {
-  clearInterval(follow);
-  chat.close();
+const readOnly = view || status;
+const lock = readOnly ? null : claimWriter(path);
+if (!readOnly && !lock) {
+  console.error('Another writer owns this conversation. Use --view or close that writer. Nothing sent.');
+  process.exitCode = 1;
+} else {
+  let chat;
+  try {
+    chat = new Conversation(path, readOnly ? { readOnly } : { terminalMode: pi ? 'live' : 'offline' });
+    if (status) console.log(JSON.stringify(chat.receipt(argument === undefined ? undefined : number(argument))));
+    else await runTerminal(chat);
+  } finally {
+    chat?.close();
+    lock?.close();
+  }
 }
 
-async function runTerminal() {
+async function runTerminal(chat) {
+  let follow;
   const label = view ? 'read-only viewer · no model'
     : pi ? 'live ChatGPT · Astra 6.3 Max · chat only' : 'local preview · no model or dispatch';
   console.log(`Steward · ${label} · /help for commands`);
@@ -270,7 +278,7 @@ async function runTerminal() {
       }
     } catch (error) {
       show(`Error: ${error.message}`);
-      if (requested) {
+      if (requested || error instanceof PendingTurnError) {
         process.exitCode = 1;
         break;
       }

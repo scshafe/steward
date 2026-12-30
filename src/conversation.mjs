@@ -18,6 +18,12 @@ function cursor(value) {
   return value;
 }
 
+export class PendingTurnError extends Error {
+  constructor(seq) {
+    super(`Unanswered #${seq}. Inspect /turn ${seq} and resolve abandoned work before a new send. Nothing sent.`);
+  }
+}
+
 // One trusted local owner. A runtime only receives a snapshot and returns data;
 // it never gets this object or a handle to the owner's database.
 export class Conversation {
@@ -216,6 +222,10 @@ export class Conversation {
         const reply = this.#db.prepare('SELECT * FROM messages WHERE replyTo = ?').get(prior.seq);
         return { message: prior, reply };
       }
+      // Under BEGIN IMMEDIATE: even separate submitting clients cannot both
+      // observe an empty slot. A crash leaves it occupied until owner review.
+      const [pending] = this.unanswered();
+      if (pending !== undefined) throw new PendingTurnError(pending);
       const message = this.#db.prepare(`
         INSERT INTO messages(clientId, role, text) VALUES (?, 'owner', ?) RETURNING *
       `).get(clientId, text);
