@@ -31,12 +31,12 @@ struct Receipt: Codable, Equatable {
 
 // Only returned by an explicit, durably committed handoff. Never persisted
 // as a sendable command. Resume requests cannot carry one of these.
-struct Submission {
+struct Submission: Encodable {
     let admission: Admission
     let text: String
 }
 
-struct ReadRequest {
+struct ReadRequest: Encodable {
     let id = UUID()
     let stream: SessionStream
     let after: Int

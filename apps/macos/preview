@@ -6,20 +6,34 @@ if [ "$(uname -s)" != Darwin ]; then
     printf '%s\n' 'The native preview requires a Mac with macOS 14+ and Swift 5.9+.' >&2
     exit 1
 fi
+parent="$PWD/.build"
 case "${1:-}" in
-    ''|--build-only) ;;
-    *) printf '%s\n' 'Usage: ./preview [--build-only]' >&2; exit 2 ;;
+    ''|--build-only) [ "$#" -le 1 ] || exit 2 ;;
+    --stage)
+        [ "$#" -eq 2 ] || exit 2
+        case "$2" in *[!0-9a-f]*|'') exit 2 ;; esac
+        [ "${#2}" -eq 40 ] || exit 2
+        # A label for an independently verified checkout, not provenance.
+        parent="$parent/previews/$2"
+        ;;
+    *) printf '%s\n' 'Usage: ./preview [--build-only | --stage FULL_REVISION]' >&2; exit 2 ;;
 esac
 
+app="$parent/Steward.app"
+mkdir -p "$parent"
+if [ -e "$app" ] || [ -L "$app" ]; then
+    printf '%s\n' 'Refusing to overwrite an existing bundle. Use a fresh staging checkout.' >&2
+    exit 1
+fi
 swift build --product Steward
 bin=$(swift build --show-bin-path)
-app="$PWD/.build/Steward.app"
+mkdir "$app"
 mkdir -p "$app/Contents/MacOS"
 install -m 755 "$bin/Steward" "$app/Contents/MacOS/Steward"
 install -m 644 Info.plist "$app/Contents/Info.plist"
 /usr/bin/codesign --force --sign - "$app"
 /usr/bin/codesign --verify --strict "$app"
 printf '%s\n' "$app"
-if [ "${1:-}" != --build-only ]; then
+if [ "$#" -eq 0 ]; then
     /usr/bin/open "$app"
 fi
