@@ -19,7 +19,7 @@ final class SessionReplica {
 
     private struct Image: Codable {
         let format: Int
-        let stream: Stream
+        let stream: SessionStream
         var epoch = 0
         var advertisedHead = 0
         var timeline = Timeline()
@@ -36,7 +36,7 @@ final class SessionReplica {
     private var writerReady = false
     private var fault: ReplicaError?
 
-    init(stream: Stream, restoring data: Data? = nil, save: @escaping (Data) throws -> Void) throws {
+    init(stream: SessionStream, restoring data: Data? = nil, save: @escaping (Data) throws -> Void) throws {
         self.save = save
         if let data {
             guard let decoded = try? JSONDecoder().decode(Image.self, from: data), decoded.format == 1,

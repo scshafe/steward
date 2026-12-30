@@ -22,7 +22,7 @@ final class ScratchCheckpoint {
 
     func bytes() throws -> Data { try Data(contentsOf: file) }
 
-    func open(_ stream: Stream, fresh: Bool = false) throws -> SessionReplica {
+    func open(_ stream: SessionStream, fresh: Bool = false) throws -> SessionReplica {
         guard !fresh || generation == 0 else { throw ReplicaError.checkpoint }
         let data: Data?
         if fresh { data = nil } else { data = try bytes() }
@@ -44,7 +44,7 @@ final class FictionalHost {
         let id = UUID()
         let epoch: Int
     }
-    let stream = Stream(domain: UUID(), session: "paper-kites", branch: UUID(), incarnation: UUID())
+    let stream = SessionStream(domain: UUID(), session: "paper-kites", branch: UUID(), incarnation: UUID())
     private(set) var changes: [Change] = []
     private(set) var calls = 0
     private(set) var epoch = 1

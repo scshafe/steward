@@ -3,7 +3,7 @@ import Foundation
 // Portable M2 rehearsal. Not a transport, trust proof or Pi wire format.
 // A stream is one domain/session/branch/incarnation; an epoch fences writers
 // within that stream. Read correlation is separate from submission identity.
-struct Stream: Codable, Equatable {
+struct SessionStream: Codable, Equatable {
     let domain: UUID
     let session: String
     let branch: UUID
@@ -17,7 +17,7 @@ struct Draft: Codable, Equatable {
 
 struct Admission: Codable, Equatable {
     let id: UUID
-    let stream: Stream
+    let stream: SessionStream
     let epoch: Int
     let head: Int
     let draftVersion: UInt64
@@ -38,7 +38,7 @@ struct Submission {
 
 struct ReadRequest {
     let id = UUID()
-    let stream: Stream
+    let stream: SessionStream
     let after: Int
     let lookup: Admission?
 }
@@ -47,7 +47,7 @@ enum HistoryGrant { case currentConnection, allowOffline }
 
 struct ReplayPage {
     let requestID: UUID
-    let stream: Stream
+    let stream: SessionStream
     let epoch: Int
     let head: Int
     let changes: [Change]
