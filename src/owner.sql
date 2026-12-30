@@ -1,0 +1,71 @@
+-- One local owner's data. The task journal owns events and its transitions.
+CREATE TABLE IF NOT EXISTS messages (
+  seq INTEGER PRIMARY KEY,
+  clientId TEXT UNIQUE,
+  replyTo INTEGER UNIQUE REFERENCES messages(seq),
+  role TEXT NOT NULL CHECK (role IN ('owner', 'assistant', 'stop')),
+  createdAt TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+  text TEXT, -- NULL is a tombstone. Never reuse a client ID or source number.
+  CHECK ((role = 'owner' AND clientId IS NOT NULL AND replyTo IS NULL) OR
+         (role != 'owner' AND clientId IS NULL AND replyTo IS NOT NULL))
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS summaries (
+  firstSeq INTEGER PRIMARY KEY,
+  lastSeq INTEGER NOT NULL UNIQUE,
+  text TEXT NOT NULL
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS memories (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  kind TEXT NOT NULL CHECK (kind IN ('fact', 'inference')),
+  source INTEGER NOT NULL REFERENCES messages(seq),
+  createdAt TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+  updatedAt TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+  text TEXT NOT NULL
+) STRICT;
+CREATE INDEX IF NOT EXISTS memory_source ON memories(source);
+CREATE INDEX IF NOT EXISTS recent_memory ON memories(updatedAt, id);
+CREATE VIRTUAL TABLE IF NOT EXISTS message_search USING fts5(text);
+CREATE VIRTUAL TABLE IF NOT EXISTS memory_search USING fts5(text);
+
+-- A resumable projection, not another copy of the content. Replacing an item
+-- moves it to the end so reconnecting clients also get edits and deletions.
+CREATE TABLE IF NOT EXISTS updates (
+  cursor INTEGER PRIMARY KEY AUTOINCREMENT,
+  message INTEGER UNIQUE,
+  memory INTEGER UNIQUE,
+  event INTEGER UNIQUE,
+  edited INTEGER NOT NULL DEFAULT 0
+) STRICT;
+CREATE INDEX IF NOT EXISTS edits ON updates(cursor) WHERE edited = 1;
+
+-- Include pre-existing tasks and writes from standalone Journal processes.
+INSERT INTO updates(event)
+  SELECT seq FROM events WHERE seq > (SELECT coalesce(max(event), 0) FROM updates) ORDER BY seq;
+CREATE TRIGGER IF NOT EXISTS publish_event AFTER INSERT ON events BEGIN
+  INSERT INTO updates(event) VALUES (new.seq);
+END;
+
+CREATE TRIGGER IF NOT EXISTS publish_message AFTER INSERT ON messages BEGIN
+  INSERT INTO message_search(rowid, text) VALUES (new.seq, new.text);
+  INSERT INTO updates(message) VALUES (new.seq);
+END;
+CREATE TRIGGER IF NOT EXISTS erase_message AFTER UPDATE OF text ON messages BEGIN
+  DELETE FROM message_search WHERE rowid = new.seq;
+  DELETE FROM memories WHERE source = new.seq;
+  INSERT OR REPLACE INTO updates(message, edited) VALUES (new.seq, 1);
+END;
+
+CREATE TRIGGER IF NOT EXISTS publish_memory AFTER INSERT ON memories BEGIN
+  INSERT INTO memory_search(rowid, text) VALUES (new.id, new.text);
+  INSERT INTO updates(memory) VALUES (new.id);
+END;
+CREATE TRIGGER IF NOT EXISTS correct_memory AFTER UPDATE ON memories BEGIN
+  UPDATE memory_search SET text = new.text WHERE rowid = new.id;
+  INSERT OR REPLACE INTO updates(memory, edited) VALUES (new.id, 1);
+END;
+CREATE TRIGGER IF NOT EXISTS forget_memory AFTER DELETE ON memories BEGIN
+  DELETE FROM memory_search WHERE rowid = old.id;
+  INSERT OR REPLACE INTO updates(memory, edited) VALUES (old.id, 1);
+END;
