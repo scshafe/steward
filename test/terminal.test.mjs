@@ -157,6 +157,45 @@ test('wrong terminal mode refuses a store before any input, including an unclass
   read.close();
 });
 
+test('profile-free sharing inspection matches current citations without exposing text or editing the store', t => {
+  const { dir, path, run } = pilot(t);
+  const inspect = (...args) => spawnSync(process.execPath, ['chat.mjs', dir, '--sharing', ...args], {
+    env: {}, input: '/erase 1\nNever submitted\n', encoding: 'utf8', timeout: 10000,
+  });
+  assert.notEqual(inspect().status, 0);
+  assert.equal(existsSync(dir), false);
+  assert.equal(run(live, []).status, 0);
+  assert.deepEqual(JSON.parse(inspect().stdout), { outcome: 'empty', eligible: false, memoryIds: [] });
+  assert.equal(run(live, ['/send sample-id Fictional boat', '/remember fact 1 Boat note',
+    '/remember inference 2 Boat guess', 'Quota fixture']).status, 1);
+  const read = new Conversation(path, { readOnly: true });
+  t.after(() => read.close());
+  const position = read.resume().bookmark;
+  const eligible = { ownerSeq: 1, replySeq: 2, outcome: 'answered', eligible: true, basis: 'live', memoryIds: [1, 2] };
+  for (const number of ['1', '2']) {
+    const result = inspect(number);
+    assert.equal(result.status, 0, result.stderr);
+    assert.doesNotMatch(result.stdout + result.stderr, /boat|sample-id|Noted|fixture|thinking/i);
+    assert.deepEqual(JSON.parse(result.stdout), eligible);
+  }
+  assert.deepEqual(JSON.parse(inspect().stdout), {
+    ownerSeq: 3, replySeq: 4, outcome: 'quota', eligible: false, basis: 'quota', memoryIds: [],
+  });
+  assert.deepEqual(JSON.parse(inspect('99').stdout), { outcome: 'not-found', eligible: false, memoryIds: [] });
+  assert.equal(read.resume().bookmark, position);
+  assert.equal(run(live, ['/correct 1 fact 3 Revised boat note', '/forget 2']).status, 0);
+  assert.deepEqual(JSON.parse(inspect('1').stdout).memoryIds, []);
+  const stopped = JSON.parse(inspect('4').stdout);
+  assert.equal(stopped.eligible, false);
+  assert.deepEqual(stopped.memoryIds, [1]);
+  const viewer = run(['--view'], ['/sharing 1', '/sharing 4']);
+  assert.match(viewer.stdout, /eligible for future provider context \(live\)/);
+  assert.match(viewer.stdout, /excluded for future provider context \(quota\)/);
+  assert.equal(run(live, ['/erase 2']).status, 0);
+  assert.equal(JSON.parse(inspect('1').stdout).basis, 'erased');
+  assert.equal(JSON.parse(inspect('1').stdout).eligible, false);
+});
+
 test('read-only tools never create stores or follow linked or exposed databases', t => {
   const { root, dir, path, run } = pilot(t);
   assert.notEqual(run(['--status'], []).status, 0);
@@ -269,17 +308,22 @@ test('older stores are still viewable but cannot silently adopt a bookmark', t =
   assert.equal(run([], ['Original store']).status, 0);
   const old = run(['--view'], []).stdout.match(/Bookmark: (\S+)/)[1];
   const db = new DatabaseSync(path);
-  db.exec('DROP TABLE sync_stream');
+  db.exec('DROP TABLE sync_stream; DROP VIEW context_sources; DROP TABLE context_turns;');
   db.close();
   const unmarked = run(['--view'], []);
   assert.equal(unmarked.status, 0);
   assert.match(unmarked.stdout, /Original store/);
   assert.doesNotMatch(unmarked.stdout, /Bookmark:/);
+  assert.equal(JSON.parse(run(['--sharing'], []).stdout).basis, 'no-grant');
   assert.equal(run(['--view', old], []).status, 1);
   const reader = new Conversation(path, { readOnly: true });
   assert.equal(reader.resume().bookmark, null);
+  assert.equal(reader.sharing().basis, 'no-grant');
+  assert.equal(run([], ['New offline note']).status, 0);
+  assert.equal(reader.sharing(1).basis, 'no-grant');
+  assert.equal(reader.sharing().basis, 'offline');
+  assert.equal(reader.sharing().eligible, false);
   reader.close();
-  assert.equal(run([], []).status, 0);
   const current = run(['--view'], []).stdout.match(/Bookmark: (\S+)/)[1];
   assert.notEqual(current, old);
   assert.equal(run(['--view', old], []).status, 1);

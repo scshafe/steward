@@ -79,13 +79,18 @@ test('unanswered, resolved, stopped and erased pairs never grant future sharing'
   const waiting = p.chat.send('pending', 'Violet LocalOnly pending', () => new Promise(() => {}));
   assert.ok(waiting instanceof Promise);
   p.chat.remember('inference', 1, 'Violet LocalOnly pending note');
+  assert.equal(p.chat.sharing(1).basis, 'unanswered');
+  assert.equal(p.chat.sharing(1).eligible, false);
   assert.doesNotMatch(JSON.stringify(p.chat.context()), /LocalOnly/);
   p.restart();
   assert.deepEqual(p.chat.unanswered(), [1]);
   assert.equal(p.chat.resolve(1).text, 'uncertain');
+  assert.equal(p.chat.sharing(2).basis, 'uncertain');
   for (const stop of ['authentication', 'quota', 'permission', 'uncertain']) {
     const { message } = await p.chat.send(stop, `Violet LocalOnly ${stop}`, () => ({ stop }));
     p.chat.remember('fact', message.seq, `Violet LocalOnly ${stop} note`);
+    assert.equal(p.chat.sharing().basis, stop);
+    assert.equal(p.chat.sharing().eligible, false);
     await p.ask(`after-${stop}`, 'Violet color?');
   }
   const success = await p.chat.send('erase', 'Violet LocalOnly erased reply', () => 'Violet assistant');
@@ -113,6 +118,9 @@ test('a legacy transcript, cached summaries and unclassified writes do not gain 
   });
   await p.ask('next', 'Lavender care?');
   assert.equal(p.chat.history().length, 8);
+  assert.equal(p.chat.sharing(2).basis, 'no-grant');
+  assert.equal(p.chat.sharing(3).basis, 'offline');
+  assert.equal(p.chat.sharing(5).eligible, true);
   assert.equal(p.chat.search('lavender').length, 4);
   assert.equal(p.requests.length, 2);
   p.check();

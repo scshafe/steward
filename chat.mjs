@@ -5,7 +5,7 @@ import { claimWriter, privateStore } from './src/private-store.mjs';
 import { liveFlag, piChat } from './src/pi.mjs';
 
 const readHelp = `/recent   /turn message-number   /history [after-message]   /changes [cursor]
-/search phrase   /search-before message-number phrase   /context
+/search phrase   /search-before message-number phrase   /context   /sharing [message-number]
 /memory [phrase]   /tasks   /task ID   /help   /quit`;
 const help = `Type a line to save it, or /send ID text to use a stable retry ID.
 ${readHelp}
@@ -85,6 +85,13 @@ function displayChanges(changes) {
   if (changes.length) show(`Cursor: ${changes.at(-1).cursor}`);
 }
 
+function displaySharing({ ownerSeq, outcome, eligible, basis, memoryIds }) {
+  if (!ownerSeq) return show(outcome === 'empty' ? 'No turns yet.' : 'Message not found.');
+  const label = eligible ? 'eligible' : 'excluded';
+  show(`Owner #${ownerSeq} and linked memories: ${label} for future provider context (${basis}).`);
+  show(`Linked memory IDs: ${memoryIds.join(', ') || 'none'}. This is not a record of provider delivery.`);
+}
+
 function displayContext(chat) {
   const snapshot = chat.context();
   for (const { firstSeq, lastSeq, text } of snapshot.summaries) {
@@ -135,6 +142,7 @@ async function handle(chat, line, respond) {
     case '/search': return chat.search(args).forEach(message);
     case '/search-before': return chat.search(rest, number(id)).forEach(message);
     case '/context': return displayContext(chat);
+    case '/sharing': return displaySharing(chat.sharing(args ? number(args) : undefined));
     case '/changes': return displayChanges(chat.sync(number(args || '0')));
     case '/memory': return chat.memories(args || undefined).forEach(memory);
     case '/tasks': return chat.tasks().forEach(event);
@@ -164,16 +172,16 @@ async function handle(chat, line, respond) {
 }
 
 const [dir, mode, argument, confirmation] = process.argv.slice(2);
-const view = mode === '--view' && process.argv.length <= 5;
-const status = mode === '--status' && process.argv.length <= 5;
-if (!dir || dir.startsWith('-') || (!view && !status && process.argv.length !== 3 &&
-    (process.argv.length !== 6 || mode !== '--live' || confirmation !== liveFlag))) {
-  throw new Error(`Usage: node chat.mjs <private-directory> [--view [bookmark] | --status [owner-number] | --live /absolute/path/to/pi-sdk/dist/index.js ${liveFlag}]`);
+const view = mode === '--view';
+const readOnly = view || mode === '--status' || mode === '--sharing';
+const validMode = mode === undefined || (readOnly && confirmation === undefined) ||
+  (mode === '--live' && process.argv.length === 6 && confirmation === liveFlag);
+if (!dir || dir.startsWith('-') || !validMode) {
+  throw new Error(`Usage: node chat.mjs <private-directory> [--view [bookmark] | --status [owner-number] | --sharing [message-number] | --live /absolute/path/to/pi-sdk/dist/index.js ${liveFlag}]`);
 }
 const pi = mode === '--live' ? piChat(argument, confirmation) : null;
 process.umask(0o077);
-const path = privateStore(dir, { create: !view && !status });
-const readOnly = view || status;
+const path = privateStore(dir, { create: !readOnly });
 const lock = readOnly ? null : claimWriter(path);
 if (!readOnly && !lock) {
   console.error('Another writer owns this conversation. Use --view or close that writer. Nothing sent.');
@@ -182,8 +190,10 @@ if (!readOnly && !lock) {
   let chat;
   try {
     chat = new Conversation(path, readOnly ? { readOnly } : { terminalMode: pi ? 'live' : 'offline' });
-    if (status) console.log(JSON.stringify(chat.receipt(argument === undefined ? undefined : number(argument))));
-    else await runTerminal(chat);
+    if (readOnly && !view) {
+      const seq = argument === undefined ? undefined : number(argument);
+      console.log(JSON.stringify(mode === '--sharing' ? chat.sharing(seq) : chat.receipt(seq)));
+    } else await runTerminal(chat);
   } finally {
     chat?.close();
     lock?.close();

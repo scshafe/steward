@@ -50,14 +50,19 @@ export class Conversation {
       this.#stream = streamId(this.#db);
       // An unclassified/local writer cannot grant its turns to a live runtime.
       this.#scope = terminalMode ?? 'offline';
-      if (readOnly) {
-        const hasPolicy = this.#db.prepare("SELECT 1 FROM sqlite_schema WHERE name='context_sources'").get();
-        this.#scope = hasPolicy ? this.#db.prepare('SELECT mode FROM terminal_mode').get()?.mode ?? 'offline' : null;
-      }
     } catch (error) {
       this.close();
       throw error;
     }
+  }
+
+  #activeScope() {
+    if (!this.#readOnly) return this.#scope;
+    // A companion may have opened a legacy database before the first current
+    // writer. Check the policy within the same read transaction as its data.
+    const policy = this.#db.prepare("SELECT 1 FROM sqlite_schema WHERE type='view' AND name='context_sources'").get();
+    if (!policy) return null;
+    return this.#db.prepare('SELECT mode FROM terminal_mode').get()?.mode ?? 'offline';
   }
 
   #checkMode(mode) {
@@ -115,6 +120,27 @@ export class Conversation {
     if (!row) return { outcome: seq === undefined ? 'empty' : 'not-found' };
     const { ownerSeq, replySeq, outcome, reason } = row;
     return { ownerSeq, replySeq, outcome: outcome === 'stopped' && stops.includes(reason) ? reason : outcome };
+  }
+
+  // A local projection, not a provider receipt. Use the same source view as
+  // model context and read current citations in the same SQLite snapshot.
+  sharing(seq) {
+    return transaction(this.#db, () => {
+      let owner;
+      if (seq !== undefined) {
+        owner = this.#db.prepare('SELECT coalesce(replyTo, seq) AS owner FROM messages WHERE seq = ?')
+          .get(cursor(seq))?.owner;
+        if (owner === undefined) return { outcome: 'not-found', eligible: false, memoryIds: [] };
+      }
+      const receipt = this.receipt(owner);
+      if (!receipt.ownerSeq) return { ...receipt, eligible: false, memoryIds: [] };
+      const source = this.#activeScope() && this.#db.prepare('SELECT scope FROM context_sources WHERE seq = ?')
+        .get(receipt.ownerSeq);
+      const basis = receipt.outcome === 'answered' ? source?.scope ?? 'no-grant' : receipt.outcome;
+      const memoryIds = this.#db.prepare('SELECT id FROM memories WHERE source IN (?, ?) ORDER BY id')
+        .all(receipt.ownerSeq, receipt.replySeq).map(row => row.id);
+      return { ...receipt, eligible: basis === 'live', basis, memoryIds };
+    }, { readOnly: true });
   }
 
   turn(seq) {
@@ -201,8 +227,9 @@ export class Conversation {
   context() {
     return transaction(this.#db, () => {
       if (!this.#readOnly) this.#context.compact();
-      if (!this.#scope) throw new Error('No context policy in this store. Use /history or /memory.');
-      return this.#context.snapshot(this.#scope);
+      const scope = this.#activeScope();
+      if (!scope) throw new Error('No context policy in this store. Use /history or /memory.');
+      return this.#context.snapshot(scope);
     }, { readOnly: this.#readOnly });
   }
 

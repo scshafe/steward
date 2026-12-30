@@ -30,6 +30,10 @@ Don't give the database to a project, runtime or remote device.
   displays it. EOF during an asynchronous response must not redraw the closed
   input; finish submitted lines, but stop buffered work on cancellation or a
   typed stop. Never infer provider success from process exit or terminal text.
+- `--sharing [message-number]` and `/sharing` check either side of a turn.
+  The outcome, current eligibility and linked memory IDs are read together in
+  one transaction using the same source view as model context. This is neither
+  an authorization change nor evidence of past disclosure or future selection.
 - `send(clientId, text, respond)` commits the owner's message before calling
   `respond` outside the transaction. It receives the bounded snapshot and
   complete current text. A live input over 32,000 UTF-16 units stays in local
