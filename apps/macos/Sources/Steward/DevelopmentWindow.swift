@@ -18,12 +18,17 @@ final class DevelopmentConnection: ObservableObject {
 
     func run() async {
         do {
+            #if STEWARD_WINDOW_CHECK
+            let purpose = Enrollment.Purpose.rehearsal
+            #else
+            let purpose = Enrollment.Purpose.development
+            #endif
             if ProcessInfo.processInfo.arguments.contains("--offline-preview") ||
                 Bundle.main.object(forInfoDictionaryKey: "StewardPreviewOnly") as? Bool != false {
                 let example = DesktopSession.Preview()
                 preview = example
                 session = try DesktopSession(stream: example.stream, checkpoint: nil) { _ in }
-            } else if let config = try Enrollment.load() {
+            } else if let config = try Enrollment.load(for: purpose) {
                 let vault = try DesktopVault(config.stream)
                 session = try DesktopSession(stream: config.stream, checkpoint: vault.load(), save: vault.save)
                 link = DesktopLink(config)
@@ -99,6 +104,9 @@ final class DevelopmentConnection: ObservableObject {
     }
 
     private func exchange(_ action: DesktopSession.Action) async {
+        #if STEWARD_WINDOW_CHECK
+        guard action == .read else { fault(); return }
+        #endif
         guard let session, flight == nil, active, !stopped else { return }
         let token = UUID()
         flight = token
@@ -179,7 +187,11 @@ struct DevelopmentWindow: View {
                     ContentUnavailableView("History hidden", systemImage: "lock", description: Text(connection.message))
                     Spacer()
                 }
+                #if STEWARD_WINDOW_CHECK
+                Text("Fictional connection check · read only").padding()
+                #else
                 composer(session)
+                #endif
             } else {
                 Spacer()
                 Brand().frame(width: 72, height: 72)
@@ -202,12 +214,44 @@ struct DevelopmentWindow: View {
             }
         }
         .task { await connection.run() }
+        #if STEWARD_WINDOW_CHECK
+        .task { await checkWindow() }
+        #endif
         .onDisappear { connection.suspend(true) }
         .onAppear { connection.suspend(false) }
         .onChange(of: composeRequest) { focus = true }
         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.willSleepNotification)) { _ in connection.suspend(true) }
         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)) { _ in connection.suspend(false) }
     }
+
+    #if STEWARD_WINDOW_CHECK
+    // Only the separate diagnostic build has this entry point. Exercise
+    // SwiftUI's actual reconnect loop; never log a transcript or send input.
+    @MainActor private func checkWindow() async {
+        defer { NSApp.terminate(nil) }
+        var first: DesktopSession?
+        for _ in 0..<80 {
+            do { try await Task.sleep(for: .milliseconds(200)) } catch { return }
+            guard let session = connection.session, session.visible, !session.behind,
+                  NSApp.windows.contains(where: { $0.isVisible }) else { continue }
+            guard connection.preview == nil, session.status == .idle, session.draft.isEmpty,
+                  !session.mayClaim, !session.composing, session.outcome == nil,
+                  session.rows.map(\.kind) == [.owner, .answer, .notice, .owner, .tool, .answer],
+                  session.rows.map(\.body) == ["Paper kite rehearsal", "First branch", "Context compacted",
+                                               "Check the sail", "read · finished", "Selected leaf"]
+            else { print("Window check: unexpected scope or projection."); return }
+            if let first {
+                guard first === session else { return }
+                print("Window check passed: selected path, history withdrawal, automatic read-only reconnect.")
+                return
+            }
+            first = session
+            connection.disconnect()
+            guard !session.visible, session.rows.isEmpty else { return }
+        }
+        print("Window check: no verified reconnect before deadline.")
+    }
+    #endif
 
     private func transcript(_ session: DesktopSession) -> some View {
         let terminal = mode == .terminal

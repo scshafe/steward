@@ -162,3 +162,22 @@ channel. `send-sample` explicitly submits once and exits while streaming.
 Launch `inspect` in a new process after completion to check the original receipt
 and draft. Never repeat `send-sample` on an interrupted check. This test does
 not exercise the separate Pi fault matrix or grant live access.
+
+### Read-only SwiftUI check
+
+`node fixtures/desktop-window.mjs NEW_PRIVATE_DIRECTORY` creates an invented
+tree and matching HTML, seals the selected (non-final) leaf and verifies the
+copy. `binding.json` identifies a fresh stream. Use a separate `exercise:true`
+manager with `sendUntil:0` and the actual desktop worker in `scope:read` with
+only the read-only manifest, candidate and a dedicated lock. No SDK, home,
+profile, instruction files, real workspace or original custody mount.
+Use an empty `/example` as the worker's working directory. Verify the
+originals again with `handoff.mjs verify` after stopping the worker.
+
+For an independently approved Mac test, build `swift build --product Steward
+-Xswiftc -DSTEWARD_WINDOW_CHECK` in a fresh staging directory. Use a distinct
+bundle ID, `StewardPreviewOnly=false` and a fresh `purpose:rehearsal` enrollment.
+This diagnostic only issues reads. It checks the selected path across the
+compaction, disconnects, checks that history disappears and waits for the
+window to reconnect before exiting. Only an explicit pass on stdout counts.
+Do not promote this diagnostic or its device key into a development release.
