@@ -3,6 +3,8 @@
 **Native SwiftUI + AppKit prototype. Fictional, in memory, no connection.**
 Read the [design proposal](DESIGN.md) and [session ownership plan](../../docs/mac-sessions.md).
 This is not a client for the terminal pilot, an SSH window or a live Pi session.
+The separate [M2 continuity exercise](REHEARSAL.md) runs under `swift test`,
+not inside the visible preview.
 
 [![Illustrated studies of Chat, Split and Terminal; not screenshots](study.svg)](study.svg)
 
@@ -40,6 +42,19 @@ debugger. Quit the previous preview before rebuilding. No notarized download
 or deployment is provided. If blocked, record the diagnostic without private
 paths and stop; do not bypass system protections.
 
+### First native feedback
+
+Use the exact approved revision; `4c46bb8` is the original M1 review point.
+Do not silently substitute a later branch. Capture the revision, build stage,
+exit status and first actionable error with repository-relative file and line.
+Distinguish a Swift test failure, SwiftUI type-check failure, signing failure,
+launch failure and visual defect. Share only sanitized diagnostics; do not
+include full paths, machine inventory, shell history or credentials. If approved,
+start with `./preview --build-only` and have the owner open the resulting
+`.build/Steward.app` in the graphical session. A successful remote shell exit
+does not verify a visible, responsive window. No transfer or launch is implied
+by this checklist.
+
 ## Two-minute review
 
 1. In **Harbor walk**, switch between Scenic and Direct. Expand the tool rows.
@@ -67,9 +82,9 @@ paths and stop; do not bypass system protections.
 | Return / ⌘Return | New line / Send demo |
 
 **Quitting or closing the sole window loses this demo's messages and drafts.**
-No persistence, simulated streaming, subscription, reconnect, cache, remote
-execution or multiple writers are implemented. The next milestone is a local
-failure simulator and durable fictional state, not real host integration.
+No persistence, streaming, subscription, reconnect, cache, remote execution or
+multiple writers are enabled in the M1 window. Reconnection work starts in the
+portable model without changing how the visual prototype handles your input.
 
 ## Verification boundary
 
