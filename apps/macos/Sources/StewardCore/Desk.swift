@@ -113,6 +113,16 @@ public struct Conversation: Identifiable {
         simulate(action)
     }
 
+    // Continuous native editing can emit several keystrokes per render.
+    // Reuse the binding only in the same reader, disclosure and composition.
+    public mutating func updateDraft(_ text: String, from snapshot: Conversation) {
+        guard snapshot.id == id else { return }
+        if let previous = snapshot.exercise {
+            guard exercise?.sameComposition(as: previous) == true else { return }
+        } else if exercise != nil { return }
+        draft = text
+    }
+
     public func acceptsEditor(_ snapshot: Conversation) -> Bool {
         guard snapshot.id == id, snapshot.draft.utf8.elementsEqual(draft.utf8) else { return false }
         if let reader = snapshot.exercise { return exercise?.matches(reader) == true }
@@ -163,7 +173,8 @@ public struct Conversation: Identifiable {
     @discardableResult public mutating func startDraft(from event: Event, reply: Bool = false) -> Bool {
         guard draft.isEmpty, event.kind != .tool, let text = source(for: event) else { return false }
         preview = false
-        draft = reply ? "Regarding “\(event.title)”: " : text
+        let next = reply ? "Regarding “\(event.title)”: " : text
+        if exercise == nil { draft = next } else { exercise?.edit(next, newComposition: true) }
         return true
     }
 

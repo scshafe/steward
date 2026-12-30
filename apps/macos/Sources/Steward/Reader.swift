@@ -51,9 +51,10 @@ struct Reader: View {
     // Keep the scroll target layout alive across mode changes. All three
     // projections use the same event identity, including collapsed tools.
     private var transcript: some View {
-        ScrollView {
+        let displayed = session.events
+        return ScrollView {
             LazyVStack(alignment: .leading, spacing: terminal ? 12 : 16) {
-                ForEach(session.events) { event in
+                ForEach(displayed) { event in
                     Group {
                         if terminal {
                             TerminalRow(event: event, session: $session, mono: style.mono)
@@ -77,7 +78,9 @@ struct Reader: View {
             .frame(maxWidth: .infinity)
         }
         .scrollPosition(id: Binding<Int?>(get: { session.anchor }, set: { id in
-            if let id { session.anchor = id }
+            if let id, let event = displayed.first(where: { $0.id == id }), session.source(for: event) != nil {
+                session.anchor = id
+            }
         }), anchor: .top)
         .accessibilityLabel(terminal ? "Terminal transcript, not a shell" : "Conversation")
     }
@@ -148,7 +151,7 @@ private struct Composer: View {
                         .frame(maxWidth: .infinity, alignment: .leading).padding(6)
                 }.frame(height: 108)
             } else {
-                TextEditor(text: $session.draft)
+                TextEditor(text: Binding(get: { session.draft }, set: { session.updateDraft($0, from: editor) }))
                     .font(session.mode == .terminal ? .system(size: style.mono, design: .monospaced) : .system(size: 15))
                     .scrollContentBackground(.hidden)
                     .autocorrectionDisabled()
@@ -177,6 +180,7 @@ private struct Composer: View {
                     }
                 Spacer(minLength: 0)
                 Button(session.preview ? "Edit" : "Preview") {
+                    guard session.acceptsEditor(editor) else { return }
                     session.preview.toggle()
                     focus.wrappedValue = !session.preview
                 }.buttonStyle(.plain).disabled(session.draft.isEmpty)

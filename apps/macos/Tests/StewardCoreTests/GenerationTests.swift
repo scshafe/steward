@@ -123,6 +123,22 @@ final class GenerationTests: XCTestCase {
         XCTAssertEqual(current.activity.count, 2, "exactly one new tool row")
     }
 
+    func testContinuousEditorCannotCrossSubmissionOrDisplaceRecoveredDraft() throws {
+        var current = try Conversation(exercise: DevelopmentExercise())
+        current.simulate(.rejectNext)
+        let editing = current
+        current.updateDraft("A", from: editing)
+        current.updateDraft("AB", from: editing)
+        XCTAssertEqual(current.draft, "AB")
+        current.postDemo(at: "09:00")
+        current.updateDraft("Late", from: editing)
+        XCTAssertTrue(current.draft.isEmpty)
+        let fresh = current
+        current.simulate(.recover(try XCTUnwrap(current.exercise?.recoverable)))
+        current.updateDraft("Later", from: fresh)
+        XCTAssertEqual(current.draft, "AB")
+    }
+
     func testCurrentBindingCannotReviveCapturedEditOrCopyAfterReloadOrRegrant() throws {
         for replace in [false, true] {
             var current = try Conversation(exercise: DevelopmentExercise())
@@ -138,6 +154,8 @@ final class GenerationTests: XCTestCase {
             current.simulate(.tick)
             if !replace { current.simulate(.toggleHistory); current.simulate(.tick) }
             XCTAssertFalse(current.acceptsEditor(editor))
+            current.updateDraft("Stale setter", from: editor)
+            XCTAssertTrue(current.draft.isEmpty)
             XCTAssertNil(current.source(for: answer))
             XCTAssertNil(current.code(for: code, block: 0))
             XCTAssertFalse(current.startDraft(from: answer))

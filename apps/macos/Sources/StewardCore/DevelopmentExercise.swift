@@ -9,6 +9,9 @@ public struct DevelopmentExercise {
     }
 
     private final class Checkpoint {
+        // Copies of a value can still share these references. Serialize the
+        // check, host action, checkpoint write and turn rotation as one unit.
+        let lock = NSRecursiveLock()
         var bytes: Data?
         private(set) var owner: UUID?
         var turn = UUID()
@@ -28,6 +31,7 @@ public struct DevelopmentExercise {
     private var lease: UUID
     private var turn: UUID
     private var disclosure = UUID()
+    private var composition = UUID()
     private let host: FictionalHost
     private let writer: FictionalHost.Writer
     private var client: SessionReplica
@@ -42,8 +46,14 @@ public struct DevelopmentExercise {
     public private(set) var rejectNext = false
     public private(set) var stopped = false
 
-    var isCurrent: Bool { checkpoint.owner == lease && checkpoint.turn == turn }
-    func matches(_ other: Self) -> Bool { isCurrent && other.isCurrent && checkpoint === other.checkpoint }
+    var isCurrent: Bool {
+        checkpoint.lock.lock(); defer { checkpoint.lock.unlock() }
+        return checkpoint.owner == lease && checkpoint.turn == turn
+    }
+    func matches(_ other: Self) -> Bool { checkpoint === other.checkpoint && turn == other.turn && lease == other.lease && isCurrent }
+    func sameComposition(as other: Self) -> Bool {
+        checkpoint === other.checkpoint && composition == other.composition && origin == other.origin && isCurrent
+    }
     private var origin: Event.Origin { Event.Origin(stream: host.stream, reader: lease, disclosure: disclosure) }
     public var needsTick: Bool { isCurrent && !stopped && (run != nil || offlineTicks > 0 || pendingPage != nil) }
     public var offline: Bool { view.connection == .offline }
@@ -67,7 +77,10 @@ public struct DevelopmentExercise {
         case .settled: return "Completed · sample"
         }
     }
-    public var cursor: Int { client.cursor }
+    public var cursor: Int {
+        checkpoint.lock.lock(); defer { checkpoint.lock.unlock() }
+        return client.cursor
+    }
     public var provisional: Set<Int> { view.provisional }
     public var confirmedRuns: Int { view.receipts.filter { $0.status == .accepted || $0.status == .settled }.count }
     public var recoverable: UUID? { view.recoverable.first }
@@ -78,7 +91,10 @@ public struct DevelopmentExercise {
               current == event, current.source.utf8.elementsEqual(event.source.utf8) else { return nil }
         return current.source
     }
-    public var historyWithheld: Bool { host.grant == .withheld }
+    public var historyWithheld: Bool {
+        checkpoint.lock.lock(); defer { checkpoint.lock.unlock() }
+        return host.grant == .withheld
+    }
 
     init() throws {
         let checkpoint = Checkpoint()
@@ -105,22 +121,27 @@ public struct DevelopmentExercise {
         refresh()
     }
 
-    mutating func edit(_ text: String) {
+    mutating func edit(_ text: String, newComposition: Bool = false) {
+        checkpoint.lock.lock(); defer { checkpoint.lock.unlock() }
         guard isCurrent, !stopped, !text.utf8.elementsEqual(view.draft.text.utf8) else { return }
+        if newComposition { composition = UUID() }
         do { try client.edit(text, replacing: view.draft.version) } catch { stopped = true }
         refresh()
     }
 
     mutating func pin(_ id: Int) {
+        checkpoint.lock.lock(); defer { checkpoint.lock.unlock() }
         guard !stopped, !hidden, id != view.anchor else { return }
         do { try client.pin(id, in: "desk") } catch ReplicaError.staleCallback { return } catch { stopped = true }
         refresh()
     }
 
     mutating func submit() {
+        checkpoint.lock.lock(); defer { checkpoint.lock.unlock() }
         guard isCurrent, !stopped, view.canSubmit else { return }
         do {
             let submission = try client.handOff(version: view.draft.version)
+            composition = UUID()
             host.maySubmit = !rejectNext
             rejectNext = false
             do {
@@ -143,6 +164,7 @@ public struct DevelopmentExercise {
     }
 
     mutating func apply(_ action: Action) {
+        checkpoint.lock.lock(); defer { checkpoint.lock.unlock() }
         guard isCurrent, !stopped else { return }
         do {
             switch action {
@@ -151,6 +173,7 @@ public struct DevelopmentExercise {
             case .recover(let id):
                 guard view.draft.text.isEmpty, view.recoverable.contains(id) else { return }
                 try client.restoreRejected(id, replacing: view.draft.version)
+                composition = UUID()
             case .interrupt: interrupt()
             case .reconnect:
                 guard offline else { return }
@@ -201,8 +224,9 @@ public struct DevelopmentExercise {
     private mutating func refresh() {
         turn = UUID()
         checkpoint.turn = turn
+        let wasVisible = view.historyVisible
         view = client.presentation(in: "desk", origin: origin)
-        if !view.historyVisible { disclosure = UUID() }
+        if wasVisible && !view.historyVisible { disclosure = UUID() }
     }
 
     private mutating func advance(_ entry: Admission) throws {
