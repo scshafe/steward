@@ -11,7 +11,7 @@ import { ModelRuntime } from '../fixtures/pi-sdk.mjs';
 // Inspect both the snapshot before IPC and the actual synthetic SDK input.
 function pilot(t) {
   const dir = mkdtempSync(join(tmpdir(), 'steward-policy-'));
-  const path = join(dir, 'conversation.sqlite');
+  const path = join(mkdtempSync(join(dir, 'store-')), 'conversation.sqlite');
   const open = () => new Conversation(path, { terminalMode: 'live', maxMessages: 4 });
   let chat = open();
   t.after(() => { chat.close(); rmSync(dir, { recursive: true }); });

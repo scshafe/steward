@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { clearLine, createInterface, cursorTo } from 'node:readline';
 import { Conversation, PendingTurnError } from './src/conversation.mjs';
 import { claimWriter, privateStore } from './src/private-store.mjs';
+import { RecoveryHold } from './src/recovery.mjs';
 import { liveFlag, piChat } from './src/pi.mjs';
 
 const readHelp = `/recent   /turn message-number   /history [after-message]   /changes [cursor]
@@ -159,9 +160,15 @@ async function handle(chat, line, respond) {
     case '/forget':
       chat.forget(number(args));
       return show(`Forgot memory ${args}.`);
-    case '/erase':
-      chat.erase(number(args));
-      return show(`Erased #${args}, its reply and linked memories.`);
+    case '/erase': {
+      const seq = number(args);
+      chat.erase(seq);
+      show(`Erased #${seq}, any reply and linked memories.`);
+      if (chat.receipt(seq).outcome === 'unanswered') {
+        show(`Execution of #${seq} is still unresolved. Review before using /resolve ${seq}.`);
+      }
+      return;
+    }
     case '/delegate': return event(chat.delegate(id, key, body));
     case '/decide': return event(chat.decide(id, number(key), body));
     case '/send': return submit(chat, id, rest, respond);
@@ -194,9 +201,12 @@ if (!readOnly && !lock) {
       const seq = argument === undefined ? undefined : number(argument);
       console.log(JSON.stringify(mode === '--sharing' ? chat.sharing(seq) : chat.receipt(seq)));
     } else await runTerminal(chat);
+  } catch (error) {
+    if (!(error instanceof RecoveryHold)) throw error;
+    console.error(error.message);
+    process.exitCode = 1;
   } finally {
-    chat?.close();
-    lock?.close();
+    try { chat?.close(); } finally { lock?.close(); }
   }
 }
 
@@ -239,10 +249,30 @@ async function runTerminal(chat) {
     controller.abort();
     input.close();
   }
+  function inputError() {
+    process.exitCode = 1;
+    interrupt();
+  }
+  input.once('error', inputError);
   input.once('SIGINT', interrupt);
   process.once('SIGINT', interrupt);
   process.once('SIGTERM', interrupt);
-  if (view) {
+  try {
+    if (view) follow = startFollowing();
+    await interact(chat, input, controller, prompt);
+  } finally {
+    // Breaking readline's async iterator does not reliably close a controlling
+    // TTY. Stop callbacks before closing SQLite or releasing writer ownership.
+    clearInterval(follow);
+    input.close();
+    process.stdin.pause();
+    input.off('error', inputError);
+    input.off('SIGINT', interrupt);
+    process.off('SIGINT', interrupt);
+    process.off('SIGTERM', interrupt);
+  }
+
+  function startFollowing() {
     let after;
     function advance(page) {
       after = page.bookmark ?? page.cursor;
@@ -251,7 +281,7 @@ async function runTerminal(chat) {
     }
     show(`Following after cursor ${opening.cursor}.`);
     advance(opening);
-    follow = setInterval(() => {
+    return setInterval(() => {
       // Avoid overwriting a partially typed command or its wrapped lines.
       if (input.line) return;
       try {
@@ -271,6 +301,9 @@ async function runTerminal(chat) {
       }
     }, 500);
   }
+}
+
+async function interact(chat, input, controller, prompt) {
   let requested = false;
   function respond(snapshot, text) {
     if (!pi) return offlineReply(snapshot);
@@ -320,7 +353,7 @@ async function runTerminal(chat) {
       }
     } catch (error) {
       show(`Error: ${error.message}`);
-      if (requested || error instanceof PendingTurnError) {
+      if (requested || error instanceof PendingTurnError || error instanceof RecoveryHold) {
         process.exitCode = 1;
         break;
       }

@@ -16,6 +16,12 @@ and worker accounts. A private directory does not isolate processes running as
 the same user. Owner identity, credential isolation and recovery remain unverified
 for sensitive data. Keep this pilot non-sensitive even after the checks below.
 
+Choose a new store under your own private parent (both mode 0700). The terminal
+creates missing directories privately, but does not repair permissions. Allow
+one live store per directory. Live mode also creates a **sibling** checkpoint
+file `"$STORE.recovery"` (mode 0600), outside the conversation directory.
+Leave it in place. Do not copy or restore it together with the conversation.
+
 Use your already approved, signed-in ChatGPT Pi profile. `PI_CODING_AGENT_DIR`
 must be its absolute directory. Do not borrow another user's profile or put a
 credential on the command line. `SDK` is the absolute path of the **trusted**
@@ -58,8 +64,11 @@ excluded data into a new question or cite an unrelated source to share it.
 Use `/quit` to exit. To resume, set the same paths and repeat the live command
 with the same directory after checking the account controls. Do not launch
 without `--live` in a fresh owner directory: that creates an offline store.
-Live and offline stores cannot be silently switched. A nonempty store from
-before mode tracking is view-only; no history is imported or converted.
+Live and offline stores cannot be silently switched. **Upgrade boundary:** a
+live store from before recovery checkpoints cannot be distinguished from an
+old backup. It is now view-only, as are unclassified earlier transcripts. Use
+`--view` to inspect them. Do not downgrade, import or copy old history to
+resume live use. Choose a fresh directory for a separate pilot.
 
 Run **one writer**. A second writer refuses before reading input; use `--view`
 instead. The empty `conversation.sqlite.writer` file can persist after exit.
@@ -112,7 +121,8 @@ node chat.mjs "$STORE" --view
 without printing message or memory text. `eligible: true` permits possible use
 in future reference data; it does not guarantee selection. `offline` and
 `no-grant` exclude completed turns (including older transcripts without grants).
-Pending, stopped and erased turns show their local outcome. Check again after a
+`recovery-hold` excludes an otherwise granted turn without a verified current
+store. Pending, stopped and erased turns show their local outcome. Check again after a
 reply, correction, deletion or restore. This is not a delivery log: even an
 excluded input may already have reached a provider during its original request.
 
@@ -155,12 +165,17 @@ by a model is not a receipt.
   writer. If the previous writer is gone, inspect `/turn 12` and only then use
   `/resolve 12` in the new writer to close the abandoned turn as uncertain.
   This fences late replies but does not cancel, repeat or authorize the input.
+  `/erase 12` removes content, **not** execution uncertainty: `--status 12`
+  still says `unanswered` with `erased: true`. The same hold applies after
+  recovery. Never resolve an operation just to get past the prompt.
 - `uncertain`: provider completion is unknown. Do not assume nothing happened.
 - `authentication`: check the assigned sign-in separately. `quota`: wait for
   included allowance. `permission`: check model, effort and input limits. No
   provider switch, purchase or automatic retry.
-- `empty`, `not-found` or `erased`: check your directory and number. These are
-  not evidence of what the provider did.
+- `erased`: content is gone from local history. `execution` preserves the
+  committed answer or stop category, not the text. `stopped` means the exact
+  category is unavailable. `empty` or `not-found`: check directory and number.
+  None of these is evidence of what the provider did.
 
 EOF (including Ctrl-D) finishes already submitted lines without another prompt.
 Ctrl-C requests cancellation and discards buffered work. A live stop exits;
@@ -170,29 +185,55 @@ line is a new request, even if its wording is identical.
 
 ## Backup and drill
 
-Prefer an idle store. Choose new destination directories on private local storage
-with hard-link support; their parents must exist. The tool refuses to overwrite.
-To rehearse recovery:
+**Live archives are for inspection, not conversation.** An old copy can still
+contain erased text. Making a snapshot strips all live sharing grants, including
+eligibility for memories citing old turns. Copying an archive again does not
+activate it. Neither Pi credentials, spending consent nor the separate recovery
+ledger are exported. Protect copies and expire obsolete ones. Deletion is
+logical, not secure erasure.
+
+Prefer an idle store. Pick a new directory on private storage supporting hard
+links, with an existing parent. The tool uses SQLite online backup, verifies
+integrity and foreign keys, and assigns a new bookmark stream. For a live
+store, rehearse the checks **without** replacing anything or contacting Pi:
 
 ```sh
 SAVE="$HOME/.local/share/steward/backup-1"
-CHECK="$HOME/.local/share/steward/restore-1"
 node snapshot.mjs "$STORE" "$SAVE" &&
-  node snapshot.mjs "$SAVE" "$CHECK" &&
-  node chat.mjs "$CHECK" --view
+  node snapshot.mjs --check "$SAVE" "$STORE" &&
+  node chat.mjs "$SAVE" --view
 ```
 
-The tool uses SQLite online backup and checks integrity and foreign keys before
-publishing the copy. Compare recent turns, search, cited memory and the task
-inbox. A snapshot includes the mode and journal, not Pi credentials or spending
-consent. Each verified copy gets a new bookmark stream. A manual file copy
-does not provide that protection. Retain a protected independent copy and
-expire obsolete ones. Deletion is logical, not secure disk erasure. An older
-backup can reintroduce deleted text **and its old sharing eligibility**. Inspect
-it read-only first. Reconcile erasures, corrections, later submissions and
-outstanding decisions before any live send; if unsure, keep it read-only.
+Compare `/recent`, `/turn`, `/search`, `/memory`, `/sharing` and `/tasks`.
+A successful check means the saved revision still matches the original
+ledger, not that every operation completed. **Every** later message, reply,
+edit, deletion, sharing change or task event makes that archive stale. Take
+a fresh snapshot after changes. The ledger holds one current revision and
+file identities, not enough data to merge changes into an old copy.
 
-Do not run two writers on divergent copies. If recovery is needed, stop writers,
-keep the original, inspect the restored copy and reconcile later changes before
-selecting it as the new `STORE`. For pilot rollback, quit Steward and use the
-existing assistant. No routing, agent or schedule change is necessary.
+### Lost live primary only
+
+If the primary database is already missing but the original directory and
+its separate ledger survive, stop all clients. Check the archive as above.
+Only after reviewing the local evidence, explicitly restore into the original
+directory. **Never delete or move a database or journal to make this work.**
+
+```sh
+node snapshot.mjs --restore "$SAVE" "$STORE" &&
+  node chat.mjs "$STORE" --status &&
+  node chat.mjs "$STORE" --view
+```
+
+Restore refuses an active writer, an existing database or transaction journal,
+a running task claim, stale data, or an absent or mismatched ledger. A successful
+restore consumes the checkpoint. It keeps the local history but **no prior live
+grants**. Review any unanswered input and follow the interrupted-turn procedure
+before a new send. Only new completed live turns can qualify for future context.
+Save a fresh archive. Older bookmarks are invalid.
+
+If any check fails, keep the evidence read-only; do not roll back the ledger,
+force a restore or start another writer on a copy. Losing or rolling back both
+databases, including through a whole-host restore, is outside this local
+protection. It is not disaster recovery or a defense against hostile edits.
+For pilot rollback, quit Steward and use the existing assistant. No routing,
+agent or schedule change is necessary.

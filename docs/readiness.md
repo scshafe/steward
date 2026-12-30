@@ -19,8 +19,26 @@ testing only**.
 | High: two writers submitted overlapping turns | `test/terminal.test.mjs` races four processes, kills the winning writer mid-turn, checks read-only access and requires explicit recovery. `test/conversation.test.mjs` checks transactional admission and stable IDs. |
 | Medium: pasted `/end` allowed subsequent commands to run | `test/pi-chat.test.mjs` checks a reviewed literal message, stale confirmation, cancellation and EOF, including deletion, delegation and approval lines. |
 
-- [ ] Independent retest of the revised implementation. The evidence above is
-  implementation-side regression coverage, not independent sign-off.
+- [x] **Independent retest at `a35621c`:** OpenCode verified all three original
+  `3423b67` findings were resolved, with **45/45 tests passing** and
+  `dev check .` clean. This verifies those fixes only. It is **not** migration
+  approval, sensitive-use clearance or verification of the next changes.
+
+### Follow-up review of `a35621c`
+
+The implementation team separately reproduced the following with fictional
+stores, a synthetic SDK and controlling terminals. The evidence below is
+**implementation-side**, not an independent retest.
+
+| Finding | Reproduction and regression evidence |
+| --- | --- |
+| High: erasure bypassed pending-turn reconciliation | After writer death, erasing an unanswered input admitted a new request. `test/conversation.test.mjs`, `test/terminal.test.mjs` and `test/recovery.test.mjs` require the hold across erasure, restart and restore, explicit resolution, retained stop categories and rejection of late replies. |
+| Medium: interactive shutdown leaked terminal resources | With input open, offline/live quit and a quota stop hung; viewer quit hit a poll error. `test/pty.test.mjs` keeps the PTY open, checks exit status and reopens immediately. It also covers authentication and worker loss. |
+| High before sensitive use: restoration revived sharing | A pre-erasure copy supplied deleted text to a synthetic provider. `test/recovery.test.mjs` checks stale and nested copies, corrected and forgotten memories, lost ledger, legacy stores, outstanding work, exact restore and the actual synthetic SDK input after restore. |
+
+- [ ] OpenCode independent retest of the follow-up fixes, including recovery
+  after a crash and the limits of the separate local ledger. Until then and
+  until the owner gates below pass: **non-sensitive parallel testing only**.
 
 ## Gate A — independent, parallel desktop chat
 
@@ -44,8 +62,10 @@ See the [operator guide](terminal.md) for the commands.
   committed changes, unanswered inputs and the same pending decision. Resume
   from a bookmark across pages of edits and deletions. Reject a bookmark from
   the wrong store or the source of a restored copy.
-- [x] **Backup and rollback:** verify a snapshot, open a restored copy, and
-  preserve search, memory and decisions. Quitting does not affect other systems.
+- [x] **Local recovery drill:** verify an archive, inspect search, memory and
+  decisions, reject stale copies and replace a missing primary only at the
+  exact surviving checkpoint. Old sharing grants never transfer. Quitting
+  does not affect other systems.
 - [ ] **Owner privacy check:** owner-controlled OS identity, profile and
   protected storage separate from development accounts, acceptable provider
   context sharing, private terminal and backup handling.
@@ -65,8 +85,10 @@ existing system for anything requiring those capabilities.
 **Do not handle sensitive material** until owner identity and credential
 separation, storage encryption, audit, provider data flows and backup recovery
 have been verified independently. Logical deletion does not securely erase disk
-pages, scrollback, provider copies or old backups. A restore must reconcile
-subsequent erasures and sharing eligibility before use.
+pages, scrollback, provider copies or old backups. The [local recovery gate](terminal.md#backup-and-drill)
+rejects divergence rather than merging later edits. It cannot establish freshness
+after loss or rollback of both the store and its separate ledger, hostile edits,
+or a whole-host restore. Independent protected recovery remains a requirement.
 
 ## Gate B — before replacing the primary assistant
 

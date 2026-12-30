@@ -64,7 +64,7 @@ invocation; it is **not** a spending cap. If unsure, stay offline.
 The optional `node pi-check.mjs "$SDK" --no-overage-confirmed` uses **two**
 model requests on a disposable fictional store. It is not a startup step.
 Once account controls are confirmed, start the [desktop pilot](docs/terminal.md)
-in a separate, new private directory:
+in a separate, new private directory under a private parent (both mode 0700):
 
 ```sh
 STORE="$HOME/.local/share/steward/owner"
@@ -75,13 +75,17 @@ Live questions send the current text and bounded prior context to ChatGPT.
 Only completed live exchanges under the current policy and their cited memories
 are eligible. Stops, unanswered inputs, older unclassified history and task data
 stay out of later requests. Use one writer, a new store and non-sensitive data.
-Reopen with the same mode and directory to resume.
+Reopen with the same mode and directory to resume. Live mode keeps a separate
+checkpoint at `"$STORE.recovery"`; never copy, delete or roll it back with the
+store. Earlier live stores without a checkpoint and live archives are for
+local inspection only (`--view`).
 `Ctrl-C` requests cancellation; EOF lets submitted lines finish. After a stop,
 `node chat.mjs "$STORE" --status` reports the latest local outcome without
 printing text or contacting Pi. Use `node chat.mjs "$STORE" --sharing N` to
 check future context eligibility and linked memory IDs. Neither check proves
-provider delivery. Inspect `/turn N` before considering any new request. `/resolve N` marks an abandoned input uncertain without resending it.
-There is no fallback. See [backup and recovery](docs/terminal.md#backup-and-drill).
+provider delivery. Inspect `/turn N` before considering any new request. Erasing
+an unanswered input does not release the hold. `/resolve N` explicitly marks an
+abandoned input uncertain without resending it. There is no fallback. See [backup and recovery](docs/terminal.md#backup-and-drill).
 
 ## Run the delegation demo and tests
 
@@ -92,8 +96,9 @@ node demo.mjs
 node --test
 ```
 
-The demo and tests need no install, network access or model account. A fictional
-shop charges shipping on an order that should ship free. The project brain
+The demo and tests need no network access or model account. On Linux, the
+interactive shutdown tests use `script` from util-linux for a controlling PTY.
+A fictional shop charges shipping on an order that should ship free. The project brain
 assigns the bug, an implementer proposes a new threshold, and a reviewer
 checks totals just below, at and above it. The owner declines the change
 even though the checks passed.

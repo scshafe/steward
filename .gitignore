@@ -3,6 +3,8 @@ node_modules/
 *.db
 *.db-*
 *.sqlite*
+*.recovery
+*.recovery-*
 state/
 *.jsonl
 .pi/
