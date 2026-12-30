@@ -54,10 +54,14 @@ struct ReplayPage {
     let receipt: Receipt?
     let grant: HistoryGrant
     let writerReady: Bool
+    // Neither a transport connection, a visible transcript nor an active
+    // worker is authority for this reader to submit. Legacy pages are read-only.
+    var maySubmit = false
+    var busy = false
 }
 
-struct Change {
-    enum Body {
+struct Change: Equatable {
+    enum Body: Equatable {
         case insert(Event.Kind, time: String, text: String, title: String = "", partial: Bool = false)
         case appendAnswer(Int, String)
         case replaceTool(Int, String)
@@ -95,6 +99,15 @@ struct Timeline: Codable {
     var provisional: Set<Int> { Set(rows.filter(\.partial).map(\.id)) }
     func anchor(in window: String) -> Int? { anchors[window] }
 
+    var valid: Bool {
+        let ids = rows.map(\.id)
+        let present = Set(ids)
+        return Set(identities).count == cursor && present.count == ids.count
+            && ids == ids.sorted() && ids.allSatisfy { $0 > 0 && $0 <= cursor }
+            && anchors.values.allSatisfy(present.contains)
+            && rows.allSatisfy { !$0.partial || $0.kind == .tool || $0.kind == .answer }
+    }
+
     mutating func pin(_ event: Int, in window: String) throws {
         guard rows.contains(where: { $0.id == event }) else { throw ReplicaError.staleCallback }
         anchors[window] = event
@@ -103,11 +116,23 @@ struct Timeline: Codable {
     mutating func apply(_ changes: [Change], through head: Int) throws {
         let before = cursor
         var seen = Set(identities)
+        var applied: [Int: Change.Body] = [:]
         for change in changes {
             guard change.sequence > 0, change.sequence <= head else { throw ReplicaError.invalidHistory }
             if change.sequence <= cursor {
-                // A known duplicate is ignored, never applied a second time.
+                // A repeated UUID alone cannot make changed content safe.
+                // Compare within this page or against the retained insertion.
+                // Never save erased text or old deltas just to compare replay.
                 guard identities[change.sequence - 1] == change.identity else { throw ReplicaError.invalidHistory }
+                if let prior = applied[change.sequence] {
+                    guard prior == change.body else { throw ReplicaError.invalidHistory }
+                } else {
+                    guard let row = rows.first(where: { $0.id == change.sequence }),
+                          change.body == .insert(row.kind, time: row.time, text: row.source,
+                                                 title: row.title, partial: row.partial) else {
+                        throw ReplicaError.invalidHistory
+                    }
+                }
                 continue
             }
             guard change.sequence == cursor + 1, seen.insert(change.identity).inserted else {
@@ -135,6 +160,7 @@ struct Timeline: Codable {
                 let fallback = index > 0 ? rows[index - 1].id : rows.first?.id
                 for (window, anchor) in anchors where anchor == id { anchors[window] = fallback }
             }
+            applied[change.sequence] = change.body
             identities.append(change.identity)
         }
         guard cursor == head || cursor > before else { throw ReplicaError.invalidHistory }
