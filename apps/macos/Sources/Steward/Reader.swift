@@ -44,7 +44,7 @@ struct Reader: View {
                 ForEach(session.events) { event in
                     Group {
                         if terminal {
-                            TerminalRow(event: event, route: session.route, mono: style.mono)
+                            TerminalRow(event: event, label: session.label(for: event), route: session.route, mono: style.mono)
                         } else {
                             ChatRow(event: event, session: $session, size: style.size, edit: beginDraft)
                         }
@@ -92,6 +92,7 @@ private struct Composer: View {
                 TextEditor(text: $session.draft)
                     .font(session.mode == .terminal ? .system(size: style.mono, design: .monospaced) : .system(size: 15))
                     .scrollContentBackground(.hidden)
+                    .autocorrectionDisabled()
                     .focused(focus)
                     .accessibilityLabel("Fictional Markdown draft, Command Return to send demo")
                     .frame(height: 48)

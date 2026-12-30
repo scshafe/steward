@@ -46,7 +46,7 @@ private struct Chart: View {
                 context.draw(Text(label).font(.system(size: 12, weight: .semibold)).foregroundColor(ink),
                              at: CGPoint(x: point.x, y: y - 19))
             }
-            beacon(&context, x: 555 * scale + 19)
+            beacon(&context, x: 530 * scale + 48)
         }.accessibilityLabel("Illustrated route: \(route.stops)")
     }
 

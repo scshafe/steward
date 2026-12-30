@@ -1,66 +1,69 @@
-# From one conversation to a personal chief of staff
+# A native Mac first, a personal chief of staff over time
 
-The product is one owner conversation with durable goals, decisions and evidence,
-not one all-powerful agent. Keep conversation useful when every execution
-adapter is offline. No phase confers permission to start the next integration.
-Use the [readiness checklist](readiness.md) for the two adoption decisions.
+The immediate priority is a lightweight Mac conversation app. **A broken
+connection must not close the window or own the lifetime of server work.**
+The existing terminal, recovery exercises and protocol findings remain evidence
+and prerequisites, not a reason to defer the visual design. No phase grants
+access, spending, provisioning or a transfer of responsibility.
 
-## 1. Parallel conversation — local pilot
+## M1 · Native Mac foundation — current
 
-Use a new private store alongside the existing assistant. Prioritize useful
-answers, rapid reopening, interruption recovery and finding the original source.
-Test compaction and runtime replacement with fictional material. Track examples
-of missed recall, confusing controls and slow turns without collecting private
-transcripts in the repository. Exit: the owner can use and restore the desktop
-pilot without changing any other system.
+[Try the fictional prototype](../apps/macos/README.md) and [review the visual
+direction](../apps/macos/DESIGN.md). One ordered conversation, three modes:
+readable Chat, dense Terminal transcript, adjustable Split with tool evidence.
+Exercise drafts, Markdown, interactive cards, keyboard navigation and switching
+without a provider, profile or backend. Exit: verified native build and owner
+review of layout, interaction, accessibility and reading position on a Mac.
 
-Before remote access, independently validate [owner isolation and protected
-recovery](owner-protection.md). A mock witness is not a deployed freshness
-service; testing that design does not authorize provisioning or a transfer.
+## M2 · Persistence and reconnect, simulated first
 
-## 2. One conversation across devices
+Implement the [session and restart rehearsal](mac-sessions.md) with an offline
+fake manager, simulated streaming and tool events, persistent unsent drafts,
+privacy-aware local caching, ordered catch-up and independent execution receipts.
+Exit: loss of Wi-Fi, private network, sleep, client or server restart and a
+second reader cannot drop data silently, duplicate a writer or resend uncertain
+work. Verify bounded memory and smooth reading on long fictional sessions.
 
-Put the database behind an authenticated owner service. Keep SQLite local to
-the service, not on a shared volume. Provide device enrollment and revocation,
-ordered updates, deletion propagation, offline submission IDs and cursor recovery.
-Start on iOS with chat and a read-only activity view, then decisions bound to
-review evidence. Preserve interactive capacity under load. Exit: desktop and
-phone agree after reconnect, compaction and restart, including a declined review.
+## M3 · Isolated Pi adapter, then individually approved integration
 
-## 3. Durable knowledge and objectives
+Distinguish an exclusively managed project session from a Steward conversation
+with runtime-independent history. Start offline. No takeover of an existing
+interactive process. Keep models, tool execution and persistent management on
+the host; no provider profile on the Mac. Before protected live integration,
+independently verify [owner isolation and recovery](owner-protection.md),
+[interface contracts](protection-contracts.md), policy and account controls.
+Coordinate access, installation and any backend proposal with the existing
+coordinator through the owner. Approval is separate from coordination.
 
-Link goals to milestones, decisions, sources and review dates. Extend explicit
-memory to permission-scoped research notes, personal projects and long-term
-objectives. Retrieve cited material before generating more summaries. Detect
-conflicts and let the owner inspect and correct derivations before introducing
-background consolidation or a graph. Suggestions remain separate from authorized
-tasks. Exit: measured recall and corrections beat the simple index without
-leaking across domains or reviving deleted facts.
+## M4 · Projects and native workspace
 
-## 4. Bounded project teams
+Multiple projects, agent sessions, windows and tabs over scoped subscriptions,
+command palette, search, reviewed attachments, native notifications, optional
+menu bar, summon shortcut and launch at login. Keep each project's memory,
+worker and policy isolated. A genuine interactive terminal is a separate
+permission and transport decision, not a feature of Markdown transcripts.
 
-Give each software or personal project its own persistent context and a
-capability-limited worker identity. A handoff contains a requirement and selected
-references, not the owner transcript. Use temporary teams only where parallel
-work helps. Separate implementer, reviewer and policy enforcement. Record costs,
-artifacts, receipts and stop reasons. Exit: recover a disposable project change
-through a crash and independent review, then prove a decline prevents application.
+## M5 · Personal orchestration
 
-## 5. Communications, infrastructure and automations
+Connect durable objectives, compaction and recall, source-linked facts and
+inferences, reviewable memory corrections and deletion. Separate proactive
+suggestions from authorization. Exercise scoped project teams with independent
+reviewers, role-specific resources, reserved chat capacity, explicit permissions
+and a decision bound to exact evidence. Test a complete fictional delegation
+through restart and decline before considering a real project. Add connectors
+only by separate review, from read-only discovery to narrowly approved actions.
 
-Add one connector at a time. Start with read-only discovery, research summaries,
-message drafts, proposed calendar changes and infrastructure status. Treat
-external content as data. Require explicit destination, action, scope, expiry
-and effect receipts before any send, write or automation. Test cancellation and
-reconciliation without duplicating a real job. Exit: the owner can explain what
-will happen, authorize it narrowly and inspect the result or stop it.
+## M6 · iOS
 
-## 6. Reversible transfer, not a big-bang cutover
+Reuse the session projection, domain boundaries and synchronization tests.
+Start with conversation, progress, decisions and safe draft recovery, then
+voice, sharing, project chats, widgets and configurable notifications. Verify
+lost-device revocation, deletion propagation and agreement with the Mac after
+restart, disconnection and compaction.
 
-Compare the pilot with the incumbent on representative tasks, latency, recall,
-permission safety and included capacity. Seek independent review. Move only an
-explicitly approved responsibility, with its own rollback procedure. Keep one
-active coordinator per recurring job. History import is a separate choice and
-may never be necessary. Expand iOS to project conversations, voice, sharing and
-configurable notifications as the underlying guarantees hold. Exit: the owner
-accepts each duty after a recovery drill and can still reverse it.
+## Adoption is separate from the build sequence
+
+Keep the incumbent primary and exactly one accountable coordinator. Apply the
+[readiness gates](readiness.md), independent assessment, explicit owner approval
+and a rollback drill per responsibility. History import, recurring oversight,
+project migration and any production work remain separate opt-in decisions.

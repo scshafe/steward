@@ -62,6 +62,11 @@ public struct Conversation: Identifiable {
         self.events = events
     }
 
+    public func label(for event: Event) -> String {
+        if event.kind == .answer && origin == .project { return "Pi · sample" }
+        return event.kind.rawValue
+    }
+
     public func matches(_ query: String) -> Bool {
         query.isEmpty || title.localizedCaseInsensitiveContains(query) || events.contains {
             $0.title.localizedCaseInsensitiveContains(query) || $0.source.localizedCaseInsensitiveContains(query)

@@ -43,7 +43,7 @@ struct ChatRow: View {
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 9) {
                 if !owner { Brand().frame(width: 23, height: 23) }
-                Text(owner ? "You" : (session.origin == .personal ? "Steward" : "Pi · sample"))
+                Text(session.label(for: event))
                     .font(.headline).foregroundStyle(owner ? Color.primary : Color.tide)
                 Text(event.time).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 Spacer()
@@ -78,13 +78,14 @@ struct ChatRow: View {
 
 struct TerminalRow: View {
     let event: StewardCore.Event
+    let label: String
     let route: Route
     let mono: CGFloat
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 10) {
                 Text(event.time).foregroundStyle(.secondary)
-                Text(event.kind.rawValue.uppercased()).bold()
+                Text(label.uppercased()).bold()
                     .foregroundStyle(event.kind == .proposal ? Color.orange : Color.tide)
                 if !event.title.isEmpty { Text(event.title).bold() }
                 Spacer()

@@ -1,0 +1,158 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1280" height="2532" viewBox="0 0 1280 2532" role="img" aria-labelledby="title desc">
+  <title id="title">Steward · three Mac window studies</title>
+  <desc id="desc">Illustrations, not screenshots. A serif-led reading view with an interactive walking map, a developer conversation beside a graphite activity pane, and the same example as a dense terminal transcript.</desc>
+  <defs>
+    <style>
+      text { font-family:-apple-system, 'Adwaita Sans', 'Helvetica Neue', sans-serif; font-size:14px; fill:#202c2b }
+      .s { font-size:12px; fill:#64716f } .med { font-weight:600 } .muted { fill:#637170 }
+      .label { font-size:11px; font-weight:650; letter-spacing:1.5px; fill:#4f6968 }
+      .heading { font-family:'Iowan Old Style', Georgia, 'DejaVu Serif', serif; font-size:26px; font-weight:600; fill:#1c2e2c }
+      .body { font-size:16px } .b { font-weight:bold } .tide { fill:#07615b } .white { fill:white }
+      .mono { font-family:'SF Mono', 'JetBrains Mono', monospace; font-size:13px; fill:#e3ebe9 }
+      .ink { fill:#1b2828 } .mutedcode { fill:#647775 } .mint { fill:#84dcc3 } .dim { fill:#a4b3b3 } .ochre { fill:#f3bc73 }
+      .line { fill:none; stroke:#576a68; stroke-width:1.5; stroke-linejoin:round; stroke-linecap:round }
+      .tool { font-size:13px; fill:#61716f } .note { font-size:12px; fill:#506768; letter-spacing:.2px }
+    </style>
+    <linearGradient id="desk" x2="1" y2="1"><stop stop-color="#dde8e5"/><stop offset="1" stop-color="#d6dee2"/></linearGradient>
+    <linearGradient id="side" x2=".5" y2="1"><stop stop-color="#e9efed"/><stop offset="1" stop-color="#e3e9ea"/></linearGradient>
+    <linearGradient id="teal" x2=".7" y2="1"><stop stop-color="#218e7b"/><stop offset="1" stop-color="#073f43"/></linearGradient>
+    <clipPath id="window"><rect width="1200" height="756" rx="14"/></clipPath>
+    <clipPath id="map"><rect width="700" height="204" rx="14"/></clipPath>
+    <g id="brand">
+      <rect width="30" height="30" rx="7" fill="url(#teal)"/><path d="M6 20L18 5l-3 13Z" fill="white"/><path d="M10 24l9-14 5 10Z" fill="#b5f0d5"/>
+    </g>
+    <g id="tools">
+      <path class="line" d="M0 0l-4 4 4 4m9-8 4 4-4 4M6-2L3 10m25-9h-5v11h11V7m-7 0 9-9 2 2-9 9-3 1Z"/>
+      <g transform="translate(54,-2)" class="line"><rect width="9" height="11" rx="2"/><rect x="4" y="4" width="9" height="11" rx="2" fill="#f3f6f5"/></g>
+    </g>
+    <g id="check"><path d="M1 -4l4 4-4 4" class="line"/><circle cx="21" r="6" stroke="#23766a" fill="none"/><path d="M18 -1l2 3 4-5" stroke="#23766a" fill="none" stroke-width="1.3"/></g>
+    <g id="shell">
+      <rect x="-3" y="4" width="1206" height="764" rx="19" fill="#102d30" opacity=".045"/>
+      <rect x="-1" y="2" width="1202" height="760" rx="16" fill="#102d30" opacity=".09"/>
+      <rect width="1200" height="756" rx="14" fill="#fdfcf9" stroke="#afbfbd"/>
+      <g clip-path="url(#window)">
+        <rect width="216" height="756" fill="url(#side)"/><path d="M216 0V756M216 56H1200" stroke="#ccd5d2" fill="none"/>
+        <circle cx="23" cy="27" r="6" fill="#ff6359"/><circle cx="43" cy="27" r="6" fill="#fcbd43"/><circle cx="63" cy="27" r="6" fill="#36c754"/>
+        <g class="line"><rect x="177" y="20" width="18" height="14" rx="3"/><path d="M183 21v12m-3-10v1m0 3v1"/></g>
+        <use xlink:href="#brand" x="18" y="66"/><text x="57" y="87" style="font-size:19px;font-weight:680">Steward</text>
+        <rect x="13" y="114" width="190" height="30" rx="7" fill="#455e62" opacity=".07"/>
+        <g class="line"><circle cx="30" cy="128" r="5"/><path d="M34 132l4 4"/></g>
+        <text class="tool" x="46" y="134">Find a session</text><text class="s" x="174" y="134">⌘F</text>
+        <text class="s med" x="20" y="179">Personal</text><text class="s med" x="20" y="293">Project · Lantern</text>
+        <g class="line" stroke="#176e65"><path d="M22 201l6-2 6 2 5-2v13l-5 2-6-2-6 2Zm6-2v13m6-11v13"/>
+          <circle cx="30" cy="242" r="4"/><path d="M30 233v2m0 14v2m-9-9h2m14 0h2m-15-6 1 1m10 10 1 1m-12 0 1-1m10-10 1-1M26 317l-4 5 4 5m9-10 4 5-4 5m-3-11-3 12"/>
+          <circle cx="30" cy="357" r="7.5"/><path d="M30 350a7 7 0 0 0 0 14Z" fill="#576a68"/>
+        </g>
+        <text x="49" y="211">Harbor walk</text><text x="49" y="247">Morning brief</text>
+        <text x="49" y="327">Route playback</text><text x="49" y="362">Marker contrast</text>
+        <path d="M14 704H202" stroke="#c3d0ce"/><path class="line" d="M22 729v-3a4 4 0 0 1 8 0v3m-9 0h10v8H21Z"/>
+        <text x="42" y="735" class="tool">Fictional sessions</text>
+        <rect x="584" y="14" width="248" height="28" rx="8" fill="#ebeeec"/>
+        <text x="1140" y="35" class="med muted" style="font-size:18px">Aa</text><path class="line" d="M1168 26l4 4 4-4"/>
+      </g>
+    </g>
+    <g id="modes"><text x="610" y="33" class="tool med">Chat</text><text x="678" y="33" class="tool med">Terminal</text><text x="773" y="33" class="tool med">Split</text></g>
+    <g id="project">
+      <use xlink:href="#shell"/><rect x="11" y="306" width="194" height="32" rx="7" fill="#216d64" opacity=".15"/>
+      <text x="237" y="25" class="med">Route playback</text><text x="237" y="42" class="s">Lantern · Pi example</text>
+      <path class="line" d="M181 327l9-10 3 3-10 9-3 1Z"/>
+    </g>
+    <g id="offline">
+      <path class="line" d="M1 -11l13 13M1-8q6-5 14 0M3-5q5-4 10 0M6-2q2-2 4 0"/>
+      <text x="23" y="0" class="tool">Offline demo</text>
+    </g>
+    <g id="send"><text x="0" y="1" class="tool med" style="fill:#798987">Preview</text><rect x="66" y="-17" width="123" height="28" rx="7" fill="#0c675f"/><text x="79" y="1" class="white med" style="font-size:13px">Send demo   ⌘↩</text></g>
+    <path id="shore" d="M0 124C90 120 148 163 224 111S350 147 399 125C476 98 573 158 596 85Q615 43 700 48"/>
+    <path id="hill" d="M14 38Q110 114 223 54T322 0M335 0Q500 112 632 1"/>
+    <g id="marker"><circle r="5" stroke="#074a45" stroke-width="3" fill="white"/></g>
+    <g id="mapcard" clip-path="url(#map)">
+      <rect width="700" height="204" fill="white"/><rect width="700" height="146" fill="#aed7d7"/>
+      <g stroke="white" fill="none" opacity=".7"><use xlink:href="#shore" y="23"/><use xlink:href="#shore" y="14"/><use xlink:href="#shore" y="6"/></g>
+      <path d="M0 124C90 120 148 163 224 111S350 147 399 125C476 98 573 158 596 85Q615 43 700 48V-5H-5Z" fill="#e3ebcf" stroke="white" stroke-width="3"/>
+      <g fill="none" stroke="#538c73" opacity=".25"><use xlink:href="#hill"/><use xlink:href="#hill" y="-10"/><use xlink:href="#hill" y="-20"/><use xlink:href="#hill" y="-30"/><use xlink:href="#hill" y="-40"/><use xlink:href="#hill" y="-50"/><use xlink:href="#hill" y="-60"/></g>
+      <path id="route" d="M85 105C158 110 171 36 291 44C390 50 344 115 530 93" fill="none" stroke="white" stroke-width="7"/>
+      <path d="M85 105C158 110 171 36 291 44C390 50 344 115 530 93" fill="none" stroke="#074a45" stroke-width="3" stroke-linecap="round" stroke-dasharray="5 6"/>
+      <use xlink:href="#marker" x="85" y="105"/><use xlink:href="#marker" x="291" y="44"/><use xlink:href="#marker" x="530" y="93"/>
+      <g text-anchor="middle"><text x="85" y="88" class="s tide b">Quay</text><text x="291" y="27" class="s tide b">Lookout</text><text x="529" y="74" class="s tide b">North Light</text></g>
+      <path d="M569 100l4-26h8l4 26Z" fill="white" stroke="#094f48"/><path d="M571 90l1-7h10l1 7Z" fill="#d55130"/>
+      <path d="M572 67h10v7h-10Z" fill="#074a45"/><path d="M569 65h16" stroke="#d55130" stroke-width="3"/><circle cx="577" cy="70" r="2" fill="#feed94"/>
+      <text x="16" y="170" class="med">3.2 km · 46 min</text><text x="16" y="189" class="tool">Quay → Lookout → North Light</text>
+      <rect x="537" y="160" width="148" height="28" rx="7" fill="#edf0ef"/><rect x="539" y="162" width="72" height="24" rx="6" fill="white" stroke="#d5dfdc"/>
+      <text class="tool med tide" x="554" y="179">Scenic</text><text class="tool" x="629" y="179">Direct</text>
+    </g>
+  </defs>
+  <rect width="1280" height="2532" fill="url(#desk)"/>
+  <text class="label" x="42" y="34">01    /    CHAT</text><text class="note" x="1240" y="34" text-anchor="end">Steward for Mac    ·    Design study, not a screenshot</text>
+  <g transform="translate(40,54)">
+    <use xlink:href="#shell"/><rect x="11" y="190" width="194" height="32" rx="7" fill="#216d64" opacity=".15"/>
+    <text class="med" x="237" y="25">Harbor walk</text><text class="s" x="237" y="42">Steward conversation</text>
+    <rect x="586" y="16" width="78" height="24" rx="6" fill="white" stroke="#d4dcd9"/><use xlink:href="#modes"/>
+    <rect x="358" y="81" width="700" height="78" rx="14" fill="#ecf3ef"/>
+    <text x="376" y="108" class="med">You</text><text x="414" y="108" class="s">16:08</text><use xlink:href="#tools" x="974" y="99"/>
+    <text class="body" x="376" y="137">I have an hour before dusk. Can I get to North Light on foot without rushing?</text>
+    <use xlink:href="#check" x="360" y="185"/><text x="397" y="190" class="tool">Compared two paths</text><text x="1024" y="190" class="s">16:08</text>
+    <use xlink:href="#check" x="360" y="215"/><text x="397" y="220" class="tool">Checked the light window</text><text x="1024" y="220" class="s">16:09</text>
+    <use xlink:href="#brand" transform="translate(358,243) scale(.79)"/><text class="tide med" x="391" y="260">Steward</text><text class="s" x="458" y="260">16:09</text><use xlink:href="#tools" x="987" y="251"/>
+    <text x="358" y="302" class="heading">Take the long way to the light</text>
+    <text x="358" y="331" class="body">The <tspan class="med">lookout path</tspan> takes 46 minutes. You’ll have <tspan class="med">14 minutes</tspan> at the lighthouse before dusk.</text>
+    <text x="358" y="355" class="body">Take the crossing instead if you want longer by the water.</text>
+    <use xlink:href="#mapcard" x="358" y="375"/><rect x="358" y="375" width="700" height="204" rx="14" fill="none" stroke="#dce4dd"/>
+    <rect x="358" y="626" width="700" height="108" rx="15" fill="white" stroke="#6e9f96"/>
+    <text x="376" y="655" class="body">Let’s take the scenic route.</text><path d="M579 640v19" stroke="#078875" stroke-width="1.5"/>
+    <use xlink:href="#offline" x="376" y="711"/><use xlink:href="#send" x="854" y="709"/>
+  </g>
+  <text class="label" x="42" y="878">02    /    SPLIT</text><text class="note" x="1240" y="878" text-anchor="end">One conversation    ·    Resizable execution pane</text>
+  <g transform="translate(40,898)">
+    <use xlink:href="#project"/><rect x="751" y="16" width="79" height="24" rx="6" fill="white" stroke="#d4dcd9"/><use xlink:href="#modes"/>
+    <rect x="246" y="81" width="570" height="78" rx="14" fill="#ecf3ef"/>
+    <text x="263" y="108" class="med">You</text><text x="302" y="108" class="s">11:24</text><use xlink:href="#tools" x="733" y="99"/>
+    <text class="body" x="263" y="137">Why does the marker jump at the end of a walk?</text>
+    <use xlink:href="#check" x="248" y="185"/><text x="285" y="190" class="tool">Read Playback.swift</text><text x="782" y="190" class="s">11:24</text>
+    <use xlink:href="#check" x="248" y="215"/><text x="285" y="220" class="tool">Reproduced the jump</text><text x="782" y="220" class="s">11:24</text>
+    <use xlink:href="#brand" transform="translate(246,243) scale(.79)"/><text class="tide med" x="279" y="260">Pi · sample</text><text class="s" x="364" y="260">11:25</text><use xlink:href="#tools" x="743" y="251"/>
+    <text x="246" y="302" class="heading">Stop at the last frame</text>
+    <text x="246" y="331" class="body">The final tick can push <tspan class="mono ink">progress</tspan> past <tspan class="med">1.0</tspan>. Clamp the displayed value,</text><text x="246" y="355" class="body">not the underlying clock.</text>
+    <rect x="246" y="372" width="570" height="146" rx="12" fill="#f0f1ee"/>
+    <text x="263" y="395" class="label">SWIFT</text><path d="M246 406h570" stroke="#d3dbd7"/>
+    <g class="line"><rect x="784" y="383" width="9" height="11" rx="2"/><rect x="788" y="387" width="9" height="11" rx="2" fill="#f3f6f5"/></g>
+    <text class="mono ink" x="263" y="432"><tspan fill="#8c4595">func</tspan> position(_ progress: <tspan fill="#09645a">Double</tspan>) -&gt; <tspan fill="#09645a">Double</tspan> {</text>
+    <text class="mono mutedcode" x="295" y="454">// Keep the marker on the path.</text><text class="mono ink" x="295" y="476"><tspan fill="#8c4595">return</tspan> min(<tspan fill="#2469a5">1</tspan>, max(<tspan fill="#2469a5">0</tspan>, progress))</text><text class="mono ink" x="263" y="498">}</text>
+    <text class="body" x="246" y="548"><tspan class="tide">1.</tspan>  Check the start and end of the path.</text><text class="body" x="246" y="576"><tspan class="tide">2.</tspan>  Check a frame just past the finish.</text>
+    <use xlink:href="#check" x="248" y="602"/><text x="285" y="607" class="tool">Compared candidate output</text><text x="782" y="607" class="s">11:25</text>
+    <rect x="246" y="626" width="570" height="108" rx="15" fill="white" stroke="#6e9f96"/>
+    <text x="264" y="655" class="body">What if playback is paused?</text><use xlink:href="#offline" x="264" y="711"/><use xlink:href="#send" x="612" y="709"/>
+    <g clip-path="url(#window)"><rect x="846" y="56" width="354" height="700" fill="#1b1e20"/></g>
+    <path d="M846 56v700" stroke="#9fa5a5"/><path d="M846 391v30" stroke="#a3afae" stroke-width="3" stroke-linecap="round"/>
+    <path d="M866 82h5l3-7 4 15 4-8h5" fill="none" stroke="#c8d7d6" stroke-width="1.6"/>
+    <text class="white med" x="895" y="87">Execution</text><text class="s dim" x="1135" y="87">Sample</text><path d="M846 106H1200" stroke="#373f41"/>
+    <text class="mint med" x="866" y="140">↖   Read Playback.swift</text><text class="s dim" x="1144" y="140">11:24</text>
+    <text class="mono" x="866" y="169">Trace  0.98 → 1.02 → 1.05</text><text class="mono" x="866" y="189">Range  0.00 … 1.00</text>
+    <text class="mint med" x="866" y="231">↖   Reproduced the jump</text><text class="s dim" x="1144" y="231">11:24</text>
+    <text class="mono" x="866" y="260">$ swift test --filter Playback</text><text class="mono" x="866" y="280">FAIL  final frame · 1.05 ≠ 1.00</text><text class="mono" x="866" y="300">PASS  first frame · 0.00</text>
+    <text class="mint med" x="866" y="342">↖   Compared candidate output</text><text class="s dim" x="1144" y="342">11:25</text>
+    <text class="mono" x="866" y="371">$ swift test --filter Playback</text><text class="mono" x="866" y="391">PASS  first frame</text><text class="mono" x="866" y="411">PASS  final frame</text><text class="mono" x="866" y="431">PASS  late tick</text><text class="mono" x="866" y="451">3 passed · 0 failed</text>
+  </g>
+  <text class="label" x="42" y="1722">03    /    TERMINAL</text><text class="note" x="1240" y="1722" text-anchor="end">Same session and draft    ·    Structured transcript, not a shell</text>
+  <g transform="translate(40,1742)">
+    <use xlink:href="#project"/><rect x="662" y="16" width="91" height="24" rx="6" fill="white" stroke="#d4dcd9"/><use xlink:href="#modes"/>
+    <g clip-path="url(#window)"><rect x="216" y="56" width="984" height="700" fill="#1b1e20"/></g>
+    <g xml:space="preserve">
+      <text class="mono" x="239" y="84"><tspan class="dim">11:24</tspan>  <tspan class="mint b">YOU</tspan></text>
+      <text class="mono" x="239" y="104">Why does the marker jump at the end of a walk?</text>
+      <text class="mono" x="239" y="134"><tspan class="dim">11:24</tspan>  <tspan class="mint b">TOOL</tspan>  Read Playback.swift</text>
+      <text class="mono" x="239" y="154">Trace  0.98 → 1.02 → 1.05</text><text class="mono" x="239" y="172">Range  0.00 … 1.00</text>
+      <text class="mono" x="239" y="202"><tspan class="dim">11:24</tspan>  <tspan class="mint b">TOOL</tspan>  Reproduced the jump</text>
+      <text class="mono" x="239" y="222">$ swift test --filter Playback</text><text class="mono" x="239" y="240">FAIL  final frame · 1.05 ≠ 1.00</text><text class="mono" x="239" y="258">PASS  first frame · 0.00</text>
+      <text class="mono" x="239" y="288"><tspan class="dim">11:25</tspan>  <tspan class="mint b">PI · SAMPLE</tspan></text>
+      <text class="mono" x="239" y="308"># Stop at the last frame</text>
+      <text class="mono" x="239" y="326">The final tick can push `progress` past **1.0**. Clamp the displayed value, not the underlying clock.</text>
+      <text class="mono" x="239" y="356">```swift</text><text class="mono" x="239" y="374">func position(_ progress: Double) -&gt; Double {</text>
+      <text class="mono" x="239" y="392">    // Keep the marker on the path.</text><text class="mono" x="239" y="410">    return min(1, max(0, progress))</text><text class="mono" x="239" y="428">}</text><text class="mono" x="239" y="446">```</text>
+      <text class="mono" x="239" y="476">1. Check the start and end of the path.</text><text class="mono" x="239" y="494">2. Check a frame just past the finish.</text>
+      <text class="mono" x="239" y="524"><tspan class="dim">11:25</tspan>  <tspan class="mint b">TOOL</tspan>  Compared candidate output</text>
+      <text class="mono" x="239" y="544">$ swift test --filter Playback</text><text class="mono" x="239" y="562">PASS  first frame</text><text class="mono" x="239" y="580">PASS  final frame</text><text class="mono" x="239" y="598">PASS  late tick</text><text class="mono" x="239" y="616">3 passed · 0 failed</text>
+    </g>
+    <rect x="237" y="636" width="942" height="100" rx="15" fill="#252a2b" stroke="#567570"/>
+    <text class="mono" x="254" y="664">What if playback is paused?</text><text class="s dim" x="254" y="713">Offline demo</text><use xlink:href="#send" x="975" y="710"/>
+  </g>
+</svg>

@@ -67,6 +67,19 @@ final class DeskTests: XCTestCase {
         XCTAssertEqual(Desk().sessions[0].events, before, "A fresh desk has no runtime store")
     }
 
+    func testProjectRowsNeverAcquirePersonalAttribution() {
+        for var session in Desk().sessions {
+            session.draft = "A fictional note"
+            session.postDemo(at: "12:03")
+            for mode in Mode.allCases {
+                session.mode = mode
+                for row in session.events where row.kind == .answer {
+                    XCTAssertEqual(session.label(for: row), session.origin == .personal ? "Steward" : "Pi · sample")
+                }
+            }
+        }
+    }
+
     func testSearchIncludesActivityButNotUnsentDrafts() {
         var session = Desk().sessions[2]
         session.draft = "moonbeam"
