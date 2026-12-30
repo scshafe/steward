@@ -1,0 +1,16 @@
+[
+  {"id":"worker-unavailable", "cut":null, "victim":null, "calls":0, "outcome":"rejected", "rows":0, "clean":true},
+  {"id":"manager-before", "cut":"ready", "victim":"manager", "calls":0, "outcome":"none", "rows":0, "clean":false},
+  {"id":"manager-admitted", "cut":"admitted", "victim":"manager", "calls":0, "outcome":"admitted", "rows":0, "clean":false},
+  {"id":"worker-admitted", "cut":"admitted", "victim":"worker", "calls":0, "outcome":"admitted", "rows":0, "clean":false},
+  {"id":"manager-delta", "cut":"delta", "victim":"manager", "calls":1, "outcome":"admitted", "rows":1, "clean":false},
+  {"id":"worker-delta", "cut":"delta", "victim":"worker", "calls":1, "outcome":"admitted", "rows":1, "clean":false},
+  {"id":"manager-final", "cut":"final", "victim":"manager", "calls":1, "outcome":"admitted", "rows":2, "clean":false},
+  {"id":"worker-final", "cut":"final", "victim":"worker", "calls":1, "outcome":"admitted", "rows":2, "clean":false},
+  {"id":"manager-committed", "cut":"committed", "victim":"manager", "calls":1, "outcome":"completed", "rows":3, "clean":false},
+  {"id":"stale-controller", "cut":null, "victim":null, "calls":0, "outcome":"rejected", "rows":0, "clean":true},
+  {"id":"rejected-duplicate", "cut":null, "victim":null, "calls":0, "outcome":"rejected", "rows":0, "clean":true},
+  {"id":"reader-replacement", "cut":null, "victim":null, "calls":1, "outcome":"completed", "rows":3, "clean":true},
+  {"id":"grant-expiry", "cut":null, "victim":null, "calls":1, "outcome":"completed", "rows":3, "clean":true},
+  {"id":"rollback", "cut":null, "victim":null, "calls":1, "outcome":"completed", "rows":3, "clean":true}
+]

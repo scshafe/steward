@@ -1,0 +1,37 @@
+{
+  "format": 1,
+  "target": "linux-x64",
+  "sdk": "1.12.0",
+  "node": "v24.24.0",
+  "nodeSha256": "33a44002e9325102d5c6b62ded489d780fa5de598991538bc3c83187718ce48f",
+  "libraries": {
+    "ld-linux-x86-64.so.2": "f5e11cc62f8f2c24dff532982559f4303dba3b17e7450551372a88c8e7ea8757",
+    "libc.so.6": "02c8c3d06180beee9c7d0392aa85736c7d19f274a81e7f8f0b3d9e28e0641524",
+    "libdl.so.2": "9b3812e7f6b766e2d0a1d9eeca1a58c1272392859e8b04f708b2f86b2256d03c",
+    "libstdc++.so.6": "f5fc7380f2ae46fa4053a64be04e7b98109f1066a4bbfff3c37042488aa0be0e",
+    "libm.so.6": "965106704753eefe8c31ae7da6daba3ead3d18c52b19b5fcc41178bcc4aa999d",
+    "libpthread.so.0": "839b91403f89fa4c6888d50deb2b59cd0612f8cfe3d57dd9d6314832b4cb31ab",
+    "libgcc_s.so.1": "e618cb9c90c2eb3a1dad1cfea5b6c1eebcf2e799ad805976f4ae47bdd61c716a"
+  },
+  "modules": {
+    "files": 16299,
+    "links": 8,
+    "bytes": 125238348,
+    "sha256": "f37a027af1757479fa1b7af53ea3bc9d57f178b7e83cb74c1477b95837651b02"
+  },
+  "programs": {
+    "manager": ["manager.mjs", "journal.mjs", "readers.mjs", "wire.mjs", "cases.json"],
+    "reader": ["reader.mjs", "readers.mjs", "wire.mjs"],
+    "worker": ["worker.mjs", "fake-sdk.mjs", "wire.mjs"]
+  },
+  "sources": {
+    "cases.json": "9c32f30f1155cbed795e25628d45f51669f433e76f1089a46b427b6f9b2f3923",
+    "fake-sdk.mjs": "90d84b492490b6f74581faa39f0fe2082aea4ca5c5eb2fe3dafacedf103171c0",
+    "journal.mjs": "341f81b6476df2dbb520f3c49d8ffd1315c67437fedde87ee2076a392d9a5a7e",
+    "manager.mjs": "fde5442cf859bd93193fd72e424290b4d3c2727a3be7dedd1c287e23de429ea4",
+    "reader.mjs": "9e254fde17b34548baac8dc34648332dce2cb3169240559664d3ffaa873679ee",
+    "readers.mjs": "b10f398b6e7463fb03eda406e227a1c992e91ab08c82a204362b42cee1d407cf",
+    "wire.mjs": "63925050a767d878310e5df1d25bb0c562f1ac3bc56f9fd10d1ed6418ff07aac",
+    "worker.mjs": "80b4a6b78c83c0cf25c2b81300237af37b56abd866709ca9d531d9e392e43859"
+  }
+}
