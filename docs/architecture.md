@@ -25,11 +25,18 @@ Don't give the database to a project, runtime or remote device.
   nonempty transcript. A local `--view` client opens SQLite read-only, without
   schema setup or compaction. Its initial previews and cursor are one snapshot;
   it polls subsequent changes while idle. This is not remote device sync.
-- `--status [owner-number]` returns only local sequence numbers and an outcome.
+- `--status [owner-number]` returns local sequence numbers and non-content
+  execution and erasure evidence. The owner row and unique `replyTo` edge
+  survive text erasure. A known stop category is retained in `erased_stops`
+  when its text is deleted; unknown legacy stops stay unspecified. A tombstone
+  never releases a pending turn. Only an actual reply or explicit resolution
+  does so.
   An input can commit before its answer. An answer can commit before the terminal
   displays it. EOF during an asynchronous response must not redraw the closed
   input; finish submitted lines, but stop buffered work on cancellation or a
-  typed stop. Never infer provider success from process exit or terminal text.
+  typed stop. Quit and stop paths close readline, pause input and clean up
+  polling and signal handlers before closing the database and writer lock.
+  Never infer provider success from process exit or terminal text.
 - `--sharing [message-number]` and `/sharing` check either side of a turn.
   The outcome, current eligibility and linked memory IDs are read together in
   one transaction using the same source view as model context. This is neither
@@ -124,6 +131,41 @@ IDs remain reserved. Independent messages, task records and any copies made
 outside the store are not edited. Limit the [local pilot](terminal.md) to
 non-sensitive conversations on a trusted account and protected disk.
 `node snapshot.mjs` creates a verified copy, not an encrypted backup service.
+
+### Recovery without restoring consent
+
+A live archive and its history cannot establish whether later erasures,
+corrections, revocations, sends or decisions exist. `src/recovery.mjs` uses a
+single, separately stored checkpoint instead of keeping a second history of
+those changes. For directory `STORE`, the sibling SQLite file `STORE.recovery`
+contains one random revision and two local file identities (device and inode).
+There are no prompts, text hashes, memory contents or lists of deleted IDs in
+that ledger. Both the store and its parent must be private. Offline stores
+cannot switch to live and do not need a ledger.
+
+- The primary records its matching revision and whether it is an archive.
+  The live writer and standalone journal attach the ledger. Temporary triggers
+  advance both revisions on every published update and context grant change,
+  including the input **before** runtime invocation. Persistent guards reject
+  ordinary writes without the attachment. Use on-disk SQLite rollback journals
+  with `synchronous=FULL`, not WAL, for atomic [multi-file transactions](https://sqlite.org/lang_attach.html).
+- Before live use, require a matching primary, revision and ledger. Check again
+  in the admission transaction. Missing, copied or unmarked legacy live stores
+  cannot silently initialize a new ledger. A new live store needs a new path.
+- Snapshotting marks the copy as an archive, removes live grants and starts a
+  fresh bookmark stream. No ledger is exported. Copies of archives stay closed.
+  Only `snapshot.mjs --restore` under the writer lock can replace a **missing**
+  primary from a grant-free archive matching the surviving ledger. Reject
+  unresolved running task claims. Publish closed, then recheck and atomically
+  bind the replacement to a new revision. An interruption cannot publish live
+  grants. Unanswered turns, including erased ones, still block admission.
+- This is a conservative local recovery rule, not a rollback-resistant trust
+  service. There is no stale-copy override or automatic merge. A changed file
+  identity can cause a safe refusal. File identities do not authenticate the
+  owner or detect in-place rollback of **both** databases, a filesystem image
+  rollback, malicious editing or every storage failure. Keep the ledger outside
+  archive and restore sets. Independent encrypted recovery and an independently
+  trusted freshness record remain prerequisites for sensitive use.
 
 ## Implemented: local task journal
 
