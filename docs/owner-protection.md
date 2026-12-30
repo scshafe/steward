@@ -91,6 +91,23 @@ still contain deleted material. A restricted recovery interface is not secure
 erasure; do not claim deletion until replicas, retained keys, device caches,
 logs and independent copies meet an agreed policy.
 
+### Effect-free rejection in the updated fixture
+
+Validate shape, source references, stable IDs and applicable state on a
+read-only snapshot before reserving. Duplicates return existing evidence and
+repeat exclusion returns the desired state. Recheck the exact revision and
+witness generation under the writer lock. A reservation starts **prepared**.
+The witness may issue exactly one decision: **executing**, or **denied** if
+its independent policy definitively refused before any permit was issued.
+
+Only the latter may publish `rejected`, with unchanged local revision and hold
+counts, a newly sealed generation and a verified readback from the enrolled
+custodian. It never reinstates an older generation. `recorded` requires an
+execution permit and a changed revision. Exceptions, interrupted preparation,
+unknown policy, lost persistence evidence and post-permit failures are not
+rejections. Keep the reservation; no timeout, generic abort or automatic replay.
+Run `node --test test/admission.test.mjs` to exercise these distinctions.
+
 ## Recovery objectives and stop conditions
 
 These are proposed acceptance targets, not observed service guarantees.
