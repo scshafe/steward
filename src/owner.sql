@@ -28,6 +28,56 @@ BEGIN
   INSERT INTO erased_stops VALUES (old.seq, old.text);
 END;
 
+-- Record a possible effect BEFORE handing off, independently of content,
+-- conversation closure or grants. One per owner admission or simulated claim.
+CREATE TABLE IF NOT EXISTS effects (
+  id INTEGER PRIMARY KEY,
+  operation TEXT NOT NULL UNIQUE DEFAULT (lower(hex(randomblob(16)))),
+  ownerSeq INTEGER UNIQUE REFERENCES messages(seq),
+  claimSeq INTEGER UNIQUE REFERENCES events(seq),
+  admittedAt TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+  CHECK ((ownerSeq IS NULL) <> (claimSeq IS NULL))
+) STRICT;
+CREATE TABLE IF NOT EXISTS effect_evidence (
+  effectId INTEGER PRIMARY KEY REFERENCES effects(id),
+  issuer TEXT NOT NULL CHECK (issuer IN ('chat-adapter', 'destination')),
+  reference INTEGER NOT NULL CHECK (reference > 0),
+  result TEXT NOT NULL CHECK (result IN ('completed', 'not-applied')),
+  recordedAt TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+  UNIQUE(issuer, reference)
+) STRICT;
+-- An ordinary edit, erasure or stale handler must not change the audit trail.
+CREATE TRIGGER IF NOT EXISTS keep_effect BEFORE DELETE ON effects
+BEGIN SELECT RAISE(ABORT, 'Effect evidence is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS retain_effect BEFORE UPDATE ON effects
+BEGIN SELECT RAISE(ABORT, 'Effect evidence is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS keep_evidence BEFORE DELETE ON effect_evidence
+BEGIN SELECT RAISE(ABORT, 'Effect evidence is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS retain_evidence BEFORE UPDATE ON effect_evidence
+BEGIN SELECT RAISE(ABORT, 'Effect evidence is append-only'); END;
+CREATE VIEW IF NOT EXISTS unresolved_effects AS
+  SELECT * FROM effects e WHERE NOT EXISTS (SELECT 1 FROM effect_evidence WHERE effectId = e.id);
+-- Guard replacement too: SQLite REPLACE can bypass ordinary delete triggers.
+CREATE TRIGGER IF NOT EXISTS check_effect BEFORE INSERT ON effects BEGIN
+  SELECT CASE WHEN EXISTS (SELECT 1 FROM effects WHERE id = new.id OR operation = new.operation
+    OR ownerSeq = new.ownerSeq OR claimSeq = new.claimSeq)
+    THEN RAISE(ABORT, 'Effect already admitted') END;
+  SELECT CASE WHEN NOT EXISTS (SELECT 1 FROM messages WHERE seq = new.ownerSeq AND role = 'owner')
+    AND NOT EXISTS (SELECT 1 FROM events WHERE seq = new.claimSeq AND status = 'running')
+    THEN RAISE(ABORT, 'Invalid effect source') END;
+END;
+CREATE TRIGGER IF NOT EXISTS unique_evidence BEFORE INSERT ON effect_evidence
+WHEN EXISTS (SELECT 1 FROM effect_evidence WHERE effectId = new.effectId
+  OR (issuer = new.issuer AND reference = new.reference))
+BEGIN SELECT RAISE(ABORT, 'Effect evidence is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS check_chat_evidence BEFORE INSERT ON effect_evidence
+WHEN new.issuer = 'chat-adapter' BEGIN
+  SELECT CASE WHEN new.result <> 'completed' OR NOT EXISTS (
+    SELECT 1 FROM effects e JOIN messages m ON m.replyTo = e.ownerSeq
+    WHERE e.id = new.effectId AND m.seq = new.reference AND m.role = 'assistant'
+  ) THEN RAISE(ABORT, 'Invalid chat completion') END;
+END;
+
 -- Positive grants, never inferred from old messages or model text. A grant
 -- is inserted in the same transaction as a completed answer. Both halves
 -- must still be present; deleting either revokes the entire source pair.

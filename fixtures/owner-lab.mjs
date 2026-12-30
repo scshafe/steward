@@ -9,9 +9,11 @@ import { Journal } from '../src/journal.mjs';
 import { claimWriter, privateStore } from '../src/private-store.mjs';
 import { ephemeralCustodian, FictionalWitness, readLocal } from './protected-backup.mjs';
 import { preflight } from './admission.mjs';
+import { fictionalDestination } from './destination.mjs';
 
 const intents = {
-  send: 'turn', abandon: 'turn', resolve: 'resolution', delegate: 'task', claim: 'task',
+  send: 'turn', abandon: 'turn', resolve: 'resolution', reconcile: 'resolution',
+  delegate: 'task', claim: 'task', attempt: 'task', finish: 'task',
   remember: 'privacy', correct: 'privacy', forget: 'privacy', erase: 'privacy', unshare: 'privacy',
 };
 
@@ -28,8 +30,9 @@ export async function ownerLab(t) {
   const owner = Object.freeze({});
   const vault = await ephemeralCustodian();
   const witness = new FictionalWitness(readLocal(path), record => vault.accepts(record, controls.blob));
+  const destination = fictionalDestination(path);
   const controls = { owner, root, path, ledger: `${dir}.recovery`, witness,
-    vault, blob: null, fault: () => {}, calls: 0 };
+    vault, blob: null, fault: () => {}, calls: 0, attempts: 0, issueReceipt: destination.issue };
 
   // The mock runtime receives only a data copy, not the peer handle, store,
   // key, witness, task journal, operation handlers or test controls.
@@ -54,9 +57,22 @@ export async function ownerLab(t) {
         chat.send(args[0], args[1], () => { admitted(); return new Promise(() => {}); })
           .then(() => reject(new Error('Expected a new unanswered turn')), reject);
       });
-    } else if (action === 'claim') {
+    } else if (action === 'claim' || action === 'finish') {
       const journal = new Journal(path);
-      try { journal.claim(args[0], 'brain', true); } finally { journal.close(); }
+      try {
+        if (action === 'claim') journal.claim(args[0], 'brain', true);
+        else journal.finish({ task: args[0], seq: args[1], actor: 'brain' }, 'Fictional role result');
+      } finally { journal.close(); }
+    } else if (action === 'attempt' || action === 'reconcile') {
+      const effectId = destination.change(action, args);
+      if (action === 'attempt') {
+        const admitted = readLocal(path);
+        controls.fault('armed');
+        if (witness.current() !== ticket || readLocal(path) !== admitted) throw new Error('Reservation lost');
+        // Model a possible external effect, not a task transition or proof.
+        controls.attempts++;
+        controls.fault('destination', { effectId });
+      }
     } else {
       chat[action](...args);
     }
@@ -87,6 +103,7 @@ export async function ownerLab(t) {
       const reader = new Conversation(path, { readOnly: true });
       try { return reader.privacy(); } finally { reader.close(); }
     }
+    if (action === 'reconcile') args[1] = destination.verify(args[1]);
     const noChange = preflight(path, previous, action, args);
     if (noChange) return noChange;
     controls.fault('validated');
@@ -104,16 +121,16 @@ export async function ownerLab(t) {
       controls.fault(denied ? 'denied' : 'authorized');
       if (witness.current() !== ticket || readLocal(path) !== previous.revision) throw new Error('Admission changed');
       if (!denied) await apply(chat, action, args, ticket);
-      const { rows, revision, unanswered, running } = readLocal(path, true);
+      const { rows, ...point } = readLocal(path, true);
       controls.fault('committed');
-      const record = { ...ticket, revision, unanswered, running, disposition: denied ? 'rejected' : 'recorded' };
+      const record = { ...ticket, ...point, disposition: denied ? 'rejected' : 'recorded' };
       const sealed = await controls.vault.seal(record, rows);
       record.artifact = sealed.artifact;
       controls.blob = sealed.blob;
       controls.fault('uploaded');
       const evidence = await controls.vault.attest(record, controls.blob);
       controls.fault('verified');
-      if (readLocal(path) !== revision) throw new Error('Concurrent local change');
+      if (readLocal(path) !== point.revision) throw new Error('Concurrent local change');
       witness.publish(ticket, evidence);
       controls.fault('published');
       if (denied) throw new Error('Operation rejected before execution');

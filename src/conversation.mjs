@@ -151,9 +151,25 @@ export class Conversation {
       }
       const runningTasks = this.#db.prepare(`SELECT count(*) AS n FROM events WHERE status = 'running'
         AND seq IN (SELECT max(seq) FROM events GROUP BY task)`).get().n;
+      const tracked = this.#db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='effects'").get();
+      const unresolvedEffects = tracked ? this.#db.prepare('SELECT count(*) AS n FROM unresolved_effects').get().n : null;
+      const untrackedOwnerTurns = tracked ? this.#db.prepare(`SELECT count(*) AS n FROM messages m
+        WHERE role = 'owner' AND NOT EXISTS (SELECT 1 FROM effects WHERE ownerSeq = m.seq)`).get().n : null;
       return { ...boundary, independentFreshness: 'unverified', eligibleTurns, eligibleMemories,
-        unanswered: this.unanswered(), runningTasks, last: this.receipt() };
+        unanswered: this.unanswered(), runningTasks, unresolvedEffects, untrackedOwnerTurns, last: this.receipt() };
     }, { readOnly: true });
+  }
+
+  // Inspection only: never infer settlement from a reply, task state or an
+  // erased stop. Without an ID list open effects; with one return its proof.
+  effects(id) {
+    if (!this.#db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='effects'").get()) {
+      throw new Error('No effect ledger in this store. Earlier execution status is unknown.');
+    }
+    return this.#db.prepare(`SELECT e.id, e.ownerSeq, e.claimSeq, e.admittedAt, p.issuer, p.reference, p.result, p.recordedAt
+      FROM effects e LEFT JOIN effect_evidence p ON e.id = p.effectId
+      WHERE (?1 IS NULL AND p.effectId IS NULL) OR e.id = ?1 ORDER BY e.id`)
+      .all(id === undefined ? null : cursor(id));
   }
 
   // A local projection, not a provider receipt. Use the same source view as
@@ -307,7 +323,11 @@ export class Conversation {
         this.#context.compact();
         return { message, reply };
       }
-      return { message, context: this.#context.snapshot(this.#scope, message), version: this.#lastEdit() };
+      // A live handoff may consume capacity even if the runtime disappears.
+      // The local over-size refusal above never reached this boundary.
+      const effect = this.#scope === 'live' ? this.#db.prepare(
+        'INSERT INTO effects(ownerSeq) VALUES (?) RETURNING id').get(message.seq).id : null;
+      return { message, effect, context: this.#context.snapshot(this.#scope, message), version: this.#lastEdit() };
     });
     if (!turn.context) return turn;
 
@@ -335,6 +355,10 @@ export class Conversation {
         INSERT INTO messages(replyTo, role, text) VALUES (?, ?, ?) RETURNING *
       `).get(turn.message.seq, role, body);
       if (role === 'assistant') {
+        // Only the trusted adapter's completed chat invocation, not a claim
+        // in its text, can settle that invocation. Stops remain conservative.
+        if (turn.effect) this.#db.prepare(`INSERT INTO effect_evidence(effectId, issuer, reference, result)
+          VALUES (?, 'chat-adapter', ?, 'completed')`).run(turn.effect, reply.seq);
         this.#db.prepare('INSERT INTO context_turns(ownerSeq, scope) VALUES (?, ?)')
           .run(turn.message.seq, this.#scope);
       }
@@ -349,12 +373,14 @@ export class Conversation {
     if (this.#readOnly || this.#scope !== 'live') throw new Error('Live writer required');
     return transaction(this.#db, () => {
       if (!currentLiveStore(this.#db, this.#path)) throw new RecoveryHold();
-      const grant = this.#db.prepare(`DELETE FROM context_turns WHERE scope = 'live'
-        AND ownerSeq = (SELECT coalesce(replyTo, seq) FROM messages WHERE seq = ?)
-        RETURNING ownerSeq`).get(cursor(seq));
-      if (!grant) throw new Error('No live grant for this message');
-      this.#db.exec('INSERT OR REPLACE INTO updates(edited) VALUES (1)');
-      return grant.ownerSeq;
+      const owner = this.#db.prepare('SELECT coalesce(replyTo, seq) AS seq FROM messages WHERE seq = ?')
+        .get(cursor(seq));
+      if (!owner) throw new Error('Message not found');
+      const removed = this.#db.prepare("DELETE FROM context_turns WHERE scope = 'live' AND ownerSeq = ?")
+        .run(owner.seq).changes;
+      // Lost acknowledgement: an already excluded source needs no new edit.
+      if (removed) this.#db.exec('INSERT OR REPLACE INTO updates(edited) VALUES (1)');
+      return owner.seq;
     });
   }
 

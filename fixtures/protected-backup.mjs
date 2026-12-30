@@ -13,6 +13,8 @@ const tables = {
   erased_stops: ['seq', 'reason'],
   memories: ['id', 'kind', 'source', 'createdAt', 'updatedAt', 'text'],
   events: ['seq', 'task', 'project', 'actor', 'status', 'text'],
+  effects: ['id', 'operation', 'ownerSeq', 'claimSeq', 'admittedAt'],
+  effect_evidence: ['effectId', 'issuer', 'reference', 'result', 'recordedAt'],
 };
 
 // A logical export, not database pages. Do not preserve free space, FTS
@@ -44,7 +46,8 @@ function holds(db) {
     AND NOT EXISTS (SELECT 1 FROM messages WHERE replyTo = m.seq)`).get().n;
   const running = db.prepare(`SELECT count(*) AS n FROM events WHERE status = 'running'
     AND seq IN (SELECT max(seq) FROM events GROUP BY task)`).get().n;
-  return { unanswered, running };
+  const unresolvedEffects = db.prepare('SELECT count(*) AS n FROM unresolved_effects').get().n;
+  return { unanswered, running, unresolvedEffects };
 }
 
 // Rebuild with trusted schema and bound values, in memory, for inspection
@@ -65,13 +68,16 @@ function quarantine(rows, record) {
     const counts = holds(db);
     if (db.prepare('PRAGMA integrity_check').get().integrity_check !== 'ok' ||
         db.prepare('PRAGMA foreign_key_check').get() || db.prepare('SELECT 1 FROM context_turns').get() ||
-        counts.unanswered !== record.unanswered || counts.running !== record.running) {
+        counts.unanswered !== record.unanswered || counts.running !== record.running ||
+        counts.unresolvedEffects !== record.unresolvedEffects) {
       throw new Error('Quarantine verification failed');
     }
     return { ...counts, grants: 0, messages: db.prepare('SELECT * FROM messages ORDER BY seq').all(),
       stops: db.prepare('SELECT * FROM erased_stops ORDER BY seq').all(),
       memories: db.prepare('SELECT * FROM memories ORDER BY id').all(),
-      events: db.prepare('SELECT * FROM events ORDER BY seq').all() };
+      events: db.prepare('SELECT * FROM events ORDER BY seq').all(),
+      effects: db.prepare('SELECT * FROM effects ORDER BY id').all(),
+      evidence: db.prepare('SELECT * FROM effect_evidence ORDER BY effectId').all() };
   } finally { db.close(); }
 }
 
@@ -80,7 +86,8 @@ function quarantine(rows, record) {
 function parameters(record, iv) {
   const { domain, generation, revision, unanswered, running } = record;
   const additionalData = Buffer.from(JSON.stringify([
-    'steward-fictional-recovery-v2', domain, generation, revision, unanswered, running, record.disposition,
+    'steward-fictional-recovery-v3', domain, generation, revision, unanswered, running,
+    record.unresolvedEffects, record.disposition,
   ]));
   return { name: 'AES-GCM', tagLength: 128, iv, additionalData };
 }
@@ -133,7 +140,7 @@ export class FictionalWitness {
   constructor(revision, accepts) {
     this.#accepts = accepts;
     this.#head = Object.freeze({ domain: randomUUID(), generation: 0, revision,
-      phase: 'ready', unanswered: 0, running: 0 });
+      phase: 'ready', unanswered: 0, running: 0, unresolvedEffects: 0 });
   }
 
   current() {
@@ -169,17 +176,21 @@ export class FictionalWitness {
 
   publish(ticket, evidence) {
     if (this.current() !== ticket || !['executing', 'denied'].includes(ticket.step)) throw new Error('Stale publisher');
-    const { revision, unanswered, running, artifact, disposition } = evidence;
+    const { revision, unanswered, running, unresolvedEffects, artifact, disposition } = evidence;
     if (ticket.step === 'denied') {
       if (disposition !== 'rejected' || revision !== ticket.revision || unanswered !== ticket.unanswered ||
-          running !== ticket.running) throw new Error('Cannot prove effect-free rejection');
+          running !== ticket.running || unresolvedEffects !== ticket.unresolvedEffects) {
+        throw new Error('Cannot prove effect-free rejection');
+      }
     } else if (disposition !== 'recorded' || revision === ticket.revision) {
       throw new Error('Missing execution evidence');
     }
     if (!this.#accepts(evidence) || evidence.domain !== ticket.domain || evidence.generation !== ticket.generation ||
         artifact === ticket.artifact || !/^[a-f0-9]{32}$/.test(revision) || !/^[a-f0-9]{64}$/.test(artifact) ||
-        ![unanswered, running].every(n => Number.isSafeInteger(n) && n >= 0)) throw new Error('Invalid evidence');
+        ![unanswered, running, unresolvedEffects].every(n => Number.isSafeInteger(n) && n >= 0)) {
+      throw new Error('Invalid evidence');
+    }
     this.#head = Object.freeze({ domain: ticket.domain, generation: ticket.generation,
-      phase: 'ready', revision, unanswered, running, artifact, disposition });
+      phase: 'ready', revision, unanswered, running, unresolvedEffects, artifact, disposition });
   }
 }

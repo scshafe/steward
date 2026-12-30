@@ -57,6 +57,11 @@ export class Journal {
       const current = this.latest(task);
       const event = transition(current);
       if (event) {
+        // Standalone journals can predate the conversation schema. Once
+        // effects exist, a role result is not evidence of an external effect.
+        if (this.#db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='effects'").get() &&
+            this.#db.prepare(`SELECT 1 FROM unresolved_effects u JOIN events e ON e.seq = u.claimSeq
+              WHERE e.task = ?`).get(task)) throw new Error('Unresolved task effect');
         this.#db.prepare(`
           INSERT INTO events(task, project, actor, status, text) VALUES (?, ?, ?, ?, ?)
         `).run(task, required(event.project ?? current?.project), event.actor, event.status,

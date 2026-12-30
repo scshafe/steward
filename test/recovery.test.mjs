@@ -100,7 +100,7 @@ test('profile-free privacy overview shows local exposure and holds without text 
   const live = inspect();
   assert.deepEqual(live, {
     mode: 'live', checkpoint: 'local-match', independentFreshness: 'unverified',
-    eligibleTurns: 1, eligibleMemories: 2, unanswered: [3], runningTasks: 1,
+    eligibleTurns: 1, eligibleMemories: 2, unanswered: [3], runningTasks: 1, unresolvedEffects: 1, untrackedOwnerTurns: 0,
     last: { ownerSeq: 3, replySeq: null, outcome: 'unanswered' },
   });
   assert.ok(p.chat(['/privacy']).includes(JSON.stringify(live)));
@@ -191,6 +191,8 @@ test('one-way unsharing invalidates an earlier archive even without changing any
   p.chat(['/unshare 1']);
   assert.match(p.check(before, 1), /Recovery hold/);
   const latest = p.save('after-exclusion');
+  p.chat(['/unshare 2']);
+  p.check(latest); // duplicate desired state did not invalidate the checkpoint
   p.lose();
   assert.match(p.restore(before, 1), /Recovery hold/);
   p.restore(latest);

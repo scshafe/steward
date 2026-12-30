@@ -38,7 +38,7 @@ test('only the simulated owner channel can read, mutate or recover; runtime gets
   assert.doesNotMatch(JSON.stringify(seen), /private-id|private-task|Journal only|orchard/);
   assert.equal((await owner('resume')).eligibleTurns, 1);
   assert.deepEqual(Object.keys(witness.current()).sort(),
-    ['artifact', 'disposition', 'domain', 'generation', 'phase', 'revision', 'running', 'unanswered']);
+    ['artifact', 'disposition', 'domain', 'generation', 'phase', 'revision', 'running', 'unanswered', 'unresolvedEffects']);
   assert.doesNotMatch(JSON.stringify(witness.current()), /private|erase|orchard|Journal/);
 });
 
@@ -139,8 +139,10 @@ test('logical encrypted snapshots retain holds and resolutions, not forgotten, c
   await owner('claim', 'sail');
   assert.equal((await recover()).running, 1);
   assert.equal(witness.current().running, 1);
-  await assert.rejects(owner('send', 'after', 'Blocked'), /Unresolved execution/);
-  assert.equal(controls.calls, 1);
+  await owner('send', 'after', 'Unrelated conversation');
+  assert.equal(witness.current().running, 1);
+  assert.equal(witness.current().unresolvedEffects, 1);
+  assert.equal(controls.calls, 2);
 });
 
 for (const stage of ['reserved', 'authorized', 'committed', 'uploaded']) {
@@ -199,7 +201,7 @@ test('unavailable witness, different key, swapped or corrupt blobs never return 
   }
   controls.blob = current;
   const head = witness.current();
-  for (const wrong of [{ generation: head.generation + 1 }, { domain: 'other' }, { unanswered: 1 }]) {
+  for (const wrong of [{ generation: head.generation + 1 }, { domain: 'other' }, { unanswered: 1 }, { unresolvedEffects: 1 }]) {
     await assert.rejects(controls.vault.inspect({ ...head, ...wrong }, current), /no recovery/);
   }
   controls.vault = await ephemeralCustodian();

@@ -139,6 +139,11 @@ export function trackChanges(db) {
   for (const [name, change] of [
     ['update', 'INSERT ON main.updates'], ['grant', 'INSERT ON main.context_turns'],
     ['revoke', 'DELETE ON main.context_turns'], ['scope', 'UPDATE ON main.context_turns'],
+    // A standalone journal can open a pre-effect store before its next
+    // conversation writer initializes the new schema.
+    ...(hasTable(db, 'effects') ? [
+      ['effect', 'INSERT ON main.effects'], ['evidence', 'INSERT ON main.effect_evidence'],
+    ] : []),
   ]) {
     // A writer without this attachment (e.g. an older binary) must not
     // advance the conversation without invalidating the last archive.
