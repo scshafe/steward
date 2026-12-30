@@ -67,6 +67,18 @@ labels a missing-primary match as local evidence only. This is an
 implementation-side fix pending independent verification. No local agreement
 proves freshness after rollback of every local source.
 
+### Owner isolation and protected recovery — proposal only
+
+- [x] Implementation-side [offline protocol drill](owner-protection.md#executable-offline-drill):
+  reproduce both rollback cases, fence the simulated owner path using an
+  independent in-memory witness, and inspect an authenticated, grant-free
+  logical backup in quarantine. No integration with the desktop terminal.
+- [ ] Independent review of the protocol, authority boundaries, missing keys,
+  lost acknowledgements, stale recovery, concurrent publication and holds.
+- [ ] Verify actual isolated owner, runtime and connector identities, off-host
+  persistence, key custody, freshness after a whole-host restore, retention
+  and recovery objectives. No real infrastructure is configured by the drill.
+
 ## Gate A — independent, parallel desktop chat
 
 Checked items are product capabilities exercised by the pilot. Unchecked items
