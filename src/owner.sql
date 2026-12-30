@@ -1,4 +1,10 @@
 -- One local owner's data. The task journal owns events and its transitions.
+-- Prevent an accidental local/live switch. Never store SDK paths or billing consent.
+CREATE TABLE IF NOT EXISTS terminal_mode (
+  singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+  mode TEXT NOT NULL CHECK (mode IN ('offline', 'live'))
+) STRICT;
+
 CREATE TABLE IF NOT EXISTS messages (
   seq INTEGER PRIMARY KEY,
   clientId TEXT UNIQUE,

@@ -23,14 +23,18 @@ export class Conversation {
   #db;
   #journal;
   #context;
+  #readOnly;
 
-  constructor(path, options) {
-    this.#db = new DatabaseSync(path);
+  constructor(path, { readOnly = false, terminalMode, ...limits } = {}) {
+    this.#readOnly = readOnly;
+    this.#db = new DatabaseSync(path, { readOnly });
     try {
-      this.#journal = new Journal(this.#db);
-      this.#context = new WorkingContext(this.#db, options);
+      this.#journal = new Journal(this.#db, { readOnly });
+      this.#context = new WorkingContext(this.#db, limits);
+      if (readOnly) return;
       transaction(this.#db, () => {
         this.#db.exec(schema);
+        if (terminalMode) this.#checkMode(terminalMode);
         this.#context.compact();
       });
     } catch (error) {
@@ -39,8 +43,62 @@ export class Conversation {
     }
   }
 
+  #checkMode(mode) {
+    const prior = this.#db.prepare('SELECT mode FROM terminal_mode').get();
+    if (prior?.mode === mode) return;
+    // Do not infer consent to send a pre-existing local conversation to Pi.
+    if (prior || this.#db.prepare('SELECT 1 FROM updates LIMIT 1').get()) {
+      throw new Error(`Store mode is ${prior?.mode ?? 'unknown'}. Use --view or a new directory.`);
+    }
+    this.#db.prepare('INSERT INTO terminal_mode VALUES (1, ?)').run(mode);
+  }
+
   close() {
     this.#db.close();
+  }
+
+  // Read the opening screen and its high-water mark in the same snapshot. An
+  // event arriving during display will be in the next sync page, not lost.
+  resume() {
+    return transaction(this.#db, () => {
+      const { cursor } = this.#db.prepare('SELECT coalesce(max(cursor), 0) AS cursor FROM updates').get();
+      const recent = this.#db.prepare(`
+        SELECT seq, role, replyTo, createdAt,
+          CASE WHEN length(text) > 240 THEN substr(text, 1, 239) || '…' ELSE text END AS text
+        FROM messages WHERE text IS NOT NULL ORDER BY seq DESC LIMIT 6
+      `).all().reverse();
+      const pending = this.#db.prepare(`
+        SELECT seq, task, project FROM events WHERE status = 'decision'
+          AND seq IN (SELECT max(seq) FROM events GROUP BY task) ORDER BY seq
+      `).all();
+      return { cursor, recent, pending, unanswered: this.unanswered() };
+    }, { readOnly: true });
+  }
+
+  // Only local commit evidence. No text, client IDs or provider diagnostics.
+  receipt(seq) {
+    const row = this.#db.prepare(`
+      SELECT m.seq AS ownerSeq, r.seq AS replySeq,
+        CASE WHEN m.text IS NULL OR (r.seq IS NOT NULL AND r.text IS NULL) THEN 'erased'
+             WHEN r.seq IS NULL THEN 'unanswered'
+             WHEN r.role = 'assistant' THEN 'answered'
+             ELSE 'stopped' END AS outcome,
+        CASE WHEN r.role = 'stop' THEN r.text END AS reason
+      FROM messages m LEFT JOIN messages r ON r.replyTo = m.seq
+      WHERE m.role = 'owner' AND (?1 IS NULL OR m.seq = ?1) ORDER BY m.seq DESC LIMIT 1
+    `).get(seq === undefined ? null : cursor(seq));
+    if (!row) return { outcome: seq === undefined ? 'empty' : 'not-found' };
+    const { ownerSeq, replySeq, outcome, reason } = row;
+    return { ownerSeq, replySeq, outcome: outcome === 'stopped' && stops.includes(reason) ? reason : outcome };
+  }
+
+  turn(seq) {
+    const rows = this.#db.prepare(`
+      WITH source AS (SELECT coalesce(replyTo, seq) AS owner FROM messages WHERE seq = ?)
+      SELECT m.* FROM source JOIN messages m ON m.seq = owner OR m.replyTo = owner ORDER BY m.seq
+    `).all(cursor(seq));
+    if (!rows.length) throw new Error('Message not found');
+    return rows;
   }
 
   history(after = 0) {
@@ -99,9 +157,9 @@ export class Conversation {
 
   context() {
     return transaction(this.#db, () => {
-      this.#context.compact();
+      if (!this.#readOnly) this.#context.compact();
       return this.#context.snapshot();
-    });
+    }, { readOnly: this.#readOnly });
   }
 
   #lastEdit() {

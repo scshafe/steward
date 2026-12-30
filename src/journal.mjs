@@ -7,10 +7,11 @@ const nextRole = { queued: 'brain', assigned: 'implementer', proposed: 'reviewer
 export class Journal {
   #db;
 
-  constructor(path) {
-    this.#db = path instanceof DatabaseSync ? path : new DatabaseSync(path);
+  constructor(path, { readOnly = false } = {}) {
+    this.#db = path instanceof DatabaseSync ? path : new DatabaseSync(path, { readOnly });
+    this.#db.exec('PRAGMA busy_timeout = 5000');
+    if (readOnly) return;
     this.#db.exec(`
-      PRAGMA busy_timeout = 5000;
       CREATE TABLE IF NOT EXISTS events (
         seq INTEGER PRIMARY KEY,
         task TEXT NOT NULL,

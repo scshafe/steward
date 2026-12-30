@@ -301,8 +301,9 @@ test('terminal on disk: restart, find a compacted source and decline an offline 
   worker.finish(worker.claim('test', 'brain', true), 'Measure it.');
   worker.finish(worker.claim('test', 'implementer', true), 'Proposal.');
   const review = worker.finish(worker.claim('test', 'reviewer', true), 'Checks passed.', 'pass');
-  const second = run(['/search gliders', 'Find gliders', '/task test', `/decide test ${review.seq} decline`]);
+  const second = run(['/context', '/search gliders', 'Find gliders', '/task test', `/decide test ${review.seq} decline`]);
   assert.doesNotMatch(second, /Error:/);
+  assert.match(second, /Review pending: \/task test/);
   assert.match(second, /Summary #1–/);
   assert.match(second, /#1 owner: Paper gliders are blue/);
   assert.match(second, /Related \/memory IDs: 1/);

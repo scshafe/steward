@@ -1,0 +1,135 @@
+# Parallel conversation: operator guide
+
+Run Steward in your own local terminal, alongside your existing assistant. Start
+with a new store and ordinary, non-sensitive conversation. This is not a service
+or a migration. There is no background work when you exit. Keep the existing
+coordinator in charge of production, projects and schedules.
+
+## First launch
+
+Use a trusted POSIX desktop, Node.js 24 with SQLite FTS5, and a current checkout.
+Use a private, encrypted local disk outside the checkout, not a network share or
+cloud-synced folder. The SQLite file and snapshots are **not encrypted by
+Steward**. Restrict terminal scrollback, screen sharing and backups accordingly.
+
+Use your already approved, signed-in ChatGPT Pi profile. `PI_CODING_AGENT_DIR`
+must be its absolute directory. Do not borrow another user's profile or put a
+credential on the command line. `SDK` is the absolute path of the **trusted**
+`@earendil-works/pi-coding-agent` SDK `dist/index.js` (tested with 1.12.0).
+For a global npm installation, run this from the repository root:
+
+```sh
+SDK="$(npm root -g)/@earendil-works/pi-coding-agent/dist/index.js"
+STORE="$HOME/.local/share/steward/owner"
+node pi-check.mjs "$SDK"
+```
+
+For a private installation, change `SDK` to its existing absolute entry point.
+Do not proceed if the profile is unset, the SDK is untrusted, or the check fails.
+The check sends no model prompt. It verifies the catalog and subscription route,
+**not** remaining capacity, account ownership, or billing settings.
+
+Verify that Astra 6.3 Max is available on the assigned subscription, included
+capacity remains and paid credits, auto-reload and overages cannot be used.
+If unsure, do not start live mode. With those controls verified:
+
+```sh
+node chat.mjs "$STORE" --live "$SDK" --no-overage-confirmed
+```
+
+The flag confirms your account check for this invocation only. It is not a
+billing cap. The heading should say **live ChatGPT · Astra 6.3 Max · chat only**.
+Type a message and press Enter. Each new message uses one fresh Pi process.
+The current text and limited context (recent messages, excerpts, relevant
+history, owner memories and task statuses) go to ChatGPT. Local commands do
+not use a model. Don't enter credentials or sensitive records.
+
+Use `/quit` to exit. To resume, set the same paths and repeat the live command
+with the same directory after checking the account controls. Do not launch
+without `--live` in a fresh owner directory: that creates an offline store.
+Live and offline stores cannot be silently switched. A nonempty store from
+before mode tracking is view-only; no history is imported or converted.
+
+## Daily use
+
+| Intent | Terminal action |
+| --- | --- |
+| Write a paragraph or paste several lines | `/compose`, type or paste, then `/end` on a separate line. `/cancel` discards the draft. |
+| Review the last exchanges and open decisions | `/recent` shows six message previews, unanswered inputs and outstanding reviews. |
+| Inspect a citation | `/turn 12` displays the full exchange, using either side's message number. |
+| Search beyond compaction | `/search paper lantern`, then `/search-before 120 paper lantern` for older hits. `/history 120` reads forward. |
+| Inspect working context | `/context` shows recent excerpts, the tail, memory previews and task status. Question-specific matches are selected at send time. |
+| Keep a fact | `/remember fact 1 Prefer morning updates` cites owner message 1. Use `inference` for an interpretation, including one based on an assistant reply. |
+| Check or correct memory | `/memory morning`, `/correct 3 fact 7 Prefer weekly updates`, `/forget 3`. Memory IDs differ from message numbers. |
+| Delete a source | `/erase 1` clears that message, its direct reply and their linked memories. Independent references, provider copies, scrollback and backups can remain. |
+
+Use actual numbers from your store. Summaries are excerpts, not promises that
+every detail remains in context. Save important facts explicitly. Never pipe
+imported history or model output into the terminal. Only owner-entered commands
+can change memory or record a task. `/delegate` and `/decide` update a local
+journal only; they cannot assign a real agent or deploy anything.
+
+## Companion and recovery
+
+In a second terminal on the same machine, as the same user, from the same
+checkout, use the same `STORE`. Neither command below requires a Pi profile:
+
+```sh
+STORE="$HOME/.local/share/steward/owner"
+node chat.mjs "$STORE" --status
+node chat.mjs "$STORE" --view
+```
+
+The viewer follows committed updates while idle. It can search and read, not
+send, approve or edit. It is not a permission boundary against another program
+running as the same user. `/changes N` reads the next page after sync cursor N.
+Use `/quit` to exit the viewer.
+
+A live send prints the saved owner number before calling Pi. If the terminal
+disappears, **check before resending**. `--status` reports the latest owner
+message; `node chat.mjs "$STORE" --status 12` checks owner message 12. Output
+contains only sequence numbers and the local outcome, not message text. Use
+`/turn 12` in the viewer for the content. A process exit code or text printed
+by a model is not a receipt.
+
+- `answered`: the reply committed. Read it; no new request is needed.
+- `unanswered`: the input committed. Check for an active writer. After review,
+  `/resolve 12` in the writer marks an abandoned input uncertain and fences a
+  late reply. It does not cancel provider work or issue a new request.
+- `uncertain`: provider completion is unknown. Do not assume nothing happened.
+- `authentication`: check the assigned sign-in separately. `quota`: wait for
+  included allowance. `permission`: check model, effort and input limits. No
+  provider switch, purchase or automatic retry.
+- `empty`, `not-found` or `erased`: check your directory and number. These are
+  not evidence of what the provider did.
+
+EOF (including Ctrl-D) finishes already submitted lines without another prompt.
+Ctrl-C requests cancellation and discards buffered work. A live stop exits;
+reopening never replays an input. `/send ID text` deduplicates identical
+submissions in this store when you supply the same opaque ID. A newly typed
+line is a new request, even if its wording is identical.
+
+## Backup and drill
+
+Prefer an idle store. Choose new destination directories on private local storage
+with hard-link support; their parents must exist. The tool refuses to overwrite.
+To rehearse recovery:
+
+```sh
+SAVE="$HOME/.local/share/steward/backup-1"
+CHECK="$HOME/.local/share/steward/restore-1"
+node snapshot.mjs "$STORE" "$SAVE" &&
+  node snapshot.mjs "$SAVE" "$CHECK" &&
+  node chat.mjs "$CHECK" --view
+```
+
+The tool uses SQLite online backup and checks integrity and foreign keys before
+publishing the copy. Compare recent turns, search, cited memory and the task
+inbox. A snapshot includes the mode and journal, not Pi credentials or spending
+consent. Retain a protected independent copy and expire obsolete ones. A copy
+can reintroduce erased content or lack newer submissions and decisions.
+
+Do not run two writers on divergent copies. If recovery is needed, stop writers,
+keep the original, inspect the restored copy and reconcile later changes before
+selecting it as the new `STORE`. For pilot rollback, quit Steward and use the
+existing assistant. No routing, agent or schedule change is necessary.

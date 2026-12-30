@@ -1,18 +1,18 @@
 import { randomUUID } from 'node:crypto';
-import { lstatSync, mkdirSync } from 'node:fs';
-import { join } from 'node:path';
-import { createInterface } from 'node:readline';
+import { clearLine, createInterface, cursorTo } from 'node:readline';
 import { Conversation } from './src/conversation.mjs';
+import { privateStore } from './src/private-store.mjs';
 import { liveFlag, piChat } from './src/pi.mjs';
 
+const readHelp = `/recent   /turn message-number   /history [after-message]   /changes [cursor]
+/search phrase   /search-before message-number phrase   /context
+/memory [phrase]   /tasks   /task ID   /help   /quit`;
 const help = `Type a line to save it, or /send ID text to use a stable retry ID.
-/history [after-message]   /search phrase       /search-before message-number phrase
-/context                   /changes [cursor]   /resolve unanswered-message-number
+${readHelp}
 /compose then /end on its own line to send multiple lines as one message, or /cancel
-/remember fact|inference message-number text    /memory [phrase]
+/remember fact|inference message-number text    /resolve unanswered-message-number
 /correct ID fact|inference message-number text  /forget ID   /erase message-number
-/delegate ID project brief    /tasks    /task ID    /decide ID review-seq accept|decline
-/help   /quit`;
+/delegate ID project brief   /decide ID review-seq accept|decline`;
 
 // A deliberately local stand-in, not a model. Store references, not copies of
 // memory text that might later be corrected or forgotten.
@@ -58,6 +58,33 @@ function split(line) {
   return space < 0 ? [line, ''] : [line.slice(0, space), line.slice(space + 1).trimStart()];
 }
 
+const advice = {
+  quota: 'Subscription limit. Wait for included capacity; do not switch providers or buy credits.',
+  authentication: 'Check the assigned Pi sign-in outside Steward before reopening.',
+  permission: 'Check the pinned model, Max effort, chat-only policy and 32,000-character input limit.',
+  uncertain: 'The provider outcome is unknown. Inspect the saved turn; do not automatically resend.',
+};
+
+function displayResume({ recent, pending, unanswered }) {
+  recent.forEach(message);
+  const last = recent.at(-1);
+  if (last?.role === 'stop' && Object.hasOwn(advice, last.text)) show(advice[last.text]);
+  for (const seq of unanswered) show(`Unanswered #${seq}. Inspect /turn ${seq} before any new request. No automatic retry.`);
+  for (const { task, project, seq } of pending) {
+    show(`Review pending: /task ${task} (${project}) @${seq}`);
+  }
+  if (recent.length) show('Use /turn N for a full exchange or /context for working memory.');
+}
+
+function displayChanges(changes) {
+  for (const row of changes) {
+    if (row.message) message(row.message);
+    if (row.event) event(row.event);
+    if (row.memory) memory(row.memory);
+  }
+  if (changes.length) show(`Cursor: ${changes.at(-1).cursor}`);
+}
+
 function displayContext(chat) {
   const snapshot = chat.context();
   for (const { firstSeq, lastSeq, text } of snapshot.summaries) {
@@ -76,23 +103,21 @@ async function handle(chat, line, respond) {
   const [id, rest] = split(args);
   const [key, body] = split(rest);
   switch (command) {
-    case '/help': return console.log(help);
+    case '/help': return console.log(respond ? help : readHelp);
+    case '/recent': return displayResume(chat.resume());
+    case '/turn': return chat.turn(number(args)).forEach(message);
     case '/history': return chat.history(number(args || '0')).forEach(message);
     case '/search': return chat.search(args).forEach(message);
     case '/search-before': return chat.search(rest, number(id)).forEach(message);
     case '/context': return displayContext(chat);
-    case '/resolve': return message(chat.resolve(number(args)));
-    case '/changes': {
-      const changes = chat.sync(number(args || '0'));
-      for (const row of changes) {
-        if (row.message) message(row.message);
-        if (row.event) event(row.event);
-        if (row.memory) memory(row.memory);
-      }
-      if (changes.length) show(`Cursor: ${changes.at(-1).cursor}`);
-      return;
-    }
+    case '/changes': return displayChanges(chat.sync(number(args || '0')));
     case '/memory': return chat.memories(args || undefined).forEach(memory);
+    case '/tasks': return chat.tasks().forEach(event);
+    case '/task': return chat.task(args).forEach(event);
+  }
+  if (!respond) throw new Error('Read-only viewer. Try /help.');
+  switch (command) {
+    case '/resolve': return message(chat.resolve(number(args)));
     case '/remember': return memory(chat.remember(id, number(key), body));
     case '/correct': {
       const [source, text] = split(body);
@@ -105,8 +130,6 @@ async function handle(chat, line, respond) {
       chat.erase(number(args));
       return show(`Erased #${args}, its reply and linked memories.`);
     case '/delegate': return event(chat.delegate(id, key, body));
-    case '/tasks': return chat.tasks().forEach(event);
-    case '/task': return chat.task(args).forEach(event);
     case '/decide': return event(chat.decide(id, number(key), body));
     default: {
       if (line.startsWith('/') && command !== '/send') throw new Error('Unknown command. Try /help.');
@@ -115,37 +138,51 @@ async function handle(chat, line, respond) {
         : await chat.send(randomUUID(), line, respond);
       message(owner);
       if (reply) message(reply);
-      else show('Unanswered. No automatic retry.');
+      if (reply?.role === 'stop' && Object.hasOwn(advice, reply.text)) show(advice[reply.text]);
+      if (!reply) show(`Unanswered. Inspect /turn ${owner.seq} before any new request.`);
       return !reply || reply.role === 'stop' ? 'stopped' : 'answered';
     }
   }
 }
 
-const [dir, mode, sdk, confirmation] = process.argv.slice(2);
-if (!dir || (process.argv.length !== 3 &&
+const [dir, mode, argument, confirmation] = process.argv.slice(2);
+const view = mode === '--view' && process.argv.length === 4;
+const status = mode === '--status' && process.argv.length <= 5;
+if (!dir || dir.startsWith('-') || (!view && !status && process.argv.length !== 3 &&
     (process.argv.length !== 6 || mode !== '--live' || confirmation !== liveFlag))) {
-  throw new Error(`Usage: node chat.mjs <private-directory> [--live /absolute/path/to/pi-sdk/dist/index.js ${liveFlag}]`);
+  throw new Error(`Usage: node chat.mjs <private-directory> [--view | --status [owner-number] | --live /absolute/path/to/pi-sdk/dist/index.js ${liveFlag}]`);
 }
-const pi = mode === '--live' ? piChat(sdk, confirmation) : null;
+const pi = mode === '--live' ? piChat(argument, confirmation) : null;
 process.umask(0o077);
-mkdirSync(dir, { recursive: true, mode: 0o700 });
-const info = lstatSync(dir);
-if (!info.isDirectory() || (info.mode & 0o077) || info.uid !== process.getuid()) {
-  throw new Error('Choose your own private directory (mode 0700)');
-}
-const path = join(dir, 'conversation.sqlite');
-const file = lstatSync(path, { throwIfNoEntry: false });
-if (file && (!file.isFile() || (file.mode & 0o077) || file.uid !== process.getuid())) {
-  throw new Error('Expected a private, regular database file');
-}
-const chat = new Conversation(path);
+const path = privateStore(dir, { create: !view && !status });
+const chat = new Conversation(path, view || status ? { readOnly: true } : { terminalMode: pi ? 'live' : 'offline' });
+let follow;
 try {
-  console.log(pi
-    ? 'Steward · live ChatGPT · Astra 6.3 Max · chat only · /help for commands'
-    : 'Steward · local preview · no model or dispatch · /help for commands');
-  displayContext(chat);
-  const input = createInterface({ input: process.stdin, output: process.stdout, prompt: 'you> ' });
+  if (status) console.log(JSON.stringify(chat.receipt(argument === undefined ? undefined : number(argument))));
+  else await runTerminal();
+} finally {
+  clearInterval(follow);
+  chat.close();
+}
+
+async function runTerminal() {
+  const label = view ? 'read-only viewer · no model'
+    : pi ? 'live ChatGPT · Astra 6.3 Max · chat only' : 'local preview · no model or dispatch';
+  console.log(`Steward · ${label} · /help for commands`);
+  const opening = chat.resume();
+  displayResume(opening);
+  const input = createInterface({ input: process.stdin, output: process.stdout, prompt: view ? 'view> ' : 'you> ' });
   const controller = new AbortController();
+  // EOF can close readline while a model turn is pending. Finish accepted
+  // lines without resuming a closed TTY. Ctrl-C, unlike EOF, cancels work.
+  let closed = false;
+  input.once('close', () => {
+    closed = true;
+    clearInterval(follow);
+  });
+  function prompt() {
+    if (input.terminal && !closed) input.prompt();
+  }
   function interrupt() {
     controller.abort();
     input.close();
@@ -153,15 +190,38 @@ try {
   input.once('SIGINT', interrupt);
   process.once('SIGINT', interrupt);
   process.once('SIGTERM', interrupt);
+  if (view) {
+    let cursor = opening.cursor;
+    show(`Following after cursor ${cursor}.`);
+    follow = setInterval(() => {
+      // Avoid overwriting a partially typed command or its wrapped lines.
+      if (input.line) return;
+      try {
+        const changes = chat.sync(cursor);
+        if (!changes.length) return;
+        if (input.terminal) {
+          clearLine(process.stdout, 0);
+          cursorTo(process.stdout, 0);
+        }
+        displayChanges(changes);
+        cursor = changes.at(-1).cursor;
+        prompt();
+      } catch {
+        show('Unable to follow this store. Reopen the viewer.');
+        process.exitCode = 1;
+        input.close();
+      }
+    }, 500);
+  }
   let requested = false;
   function respond(snapshot, text) {
     if (!pi) return offlineReply(snapshot);
     requested = true;
-    show('Steward is thinking… Ctrl-C to stop.');
+    show(`Saved owner #${snapshot.recent.at(-1).seq}. Steward is thinking… Ctrl-C to stop.`);
     return pi.respond(snapshot, text, controller.signal);
   }
   let draft;
-  if (input.terminal) input.prompt();
+  prompt();
   for await (const line of input) {
     if (controller.signal.aborted) break;
     let command = line.trim();
@@ -175,14 +235,14 @@ try {
         draft.push(line);
         command = '';
       }
-    } else if (command === '/compose') {
+    } else if (!view && command === '/compose') {
       draft = [];
       input.setPrompt('... ');
       command = '';
     } else if (command === '/quit') break;
     requested = false;
     try {
-      if (command && await handle(chat, command, respond) === 'stopped' && pi) {
+      if (command && await handle(chat, command, view ? null : respond) === 'stopped' && pi) {
         show('Stopped. No retry or fallback. Review the turn before starting a new session.');
         process.exitCode = 1;
         break;
@@ -194,8 +254,6 @@ try {
         break;
       }
     }
-    if (input.terminal && !controller.signal.aborted) input.prompt();
+    prompt();
   }
-} finally {
-  chat.close();
 }
