@@ -7,9 +7,10 @@ enum LinkError: Error { case configuration, locked, offline, invalid }
 
 struct Enrollment: Decodable {
     enum Purpose: String, Decodable { case rehearsal, development }
-    enum Access: String, Decodable { case read, compose }
+    enum Access: String, Decodable { case read, compose, snapshot }
     let purpose: Purpose
     let access: Access?
+    let snapshot: Data?
     let host: String
     let user: String
     let port: Int
@@ -34,6 +35,7 @@ struct Enrollment: Decodable {
         let data = try Data(contentsOf: file)
         let config = try JSONDecoder().decode(Self.self, from: data)
         guard config.purpose == purpose, purpose == .rehearsal || config.access != nil,
+              config.access == .snapshot ? config.snapshot?.count == 32 : config.snapshot == nil,
               let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               object["stream"] as? String == config.stream.uuidString,
               config.host.range(of: #"\A[A-Za-z0-9][A-Za-z0-9.-]{0,252}\z"#, options: .regularExpression) != nil,

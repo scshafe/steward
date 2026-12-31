@@ -3,6 +3,40 @@ import Foundation
 @testable import StewardCore
 
 final class DesktopSessionTests: XCTestCase {
+    func testSnapshotVerifiesEveryByteAndTheStreamBeforeDisclosure() throws {
+        let stream = try XCTUnwrap(UUID(uuidString: "0D0D0D0D-1234-4321-ABCD-FFFFFFFFFFFF"))
+        let pin = try XCTUnwrap(Data(base64Encoded: "wzoWrmb0GPgFHfiIHubEFCw3GV+sXDLC4530nMYsZ18="))
+        for (id, answer) in [(UUID(), "Brisè"), (stream, "Brise\u{0300}"), (stream, "Brisè")] {
+            var saves = 0
+            let client = try DesktopSession(stream: id, checkpoint: nil, snapshot: pin) { _ in saves += 1 }
+            func page(_ n: Int, _ claim: Bool = false) throws {
+                let query = try XCTUnwrap(JSONSerialization.jsonObject(with: client.begin(.read)) as? [String:Any])
+                let row: [String:Any] = ["seq":n,"kind":n == 1 ? "owner" : "answer","body":n == 1 ? "Wind?" : answer]
+                let response: [String:Any] = ["v":1,"stream":id.uuidString,"request":try XCTUnwrap(query["request"]),
+                    "epoch":1,"head":2,"rows":[row],"status":"idle","composing":false,"mayClaim":claim,"progress":""]
+                try client.receive(JSONSerialization.data(withJSONObject: response))
+            }
+            XCTAssertThrowsError(try client.begin(.claim))
+            XCTAssertThrowsError(try client.edit("No input"))
+            try page(1)
+            XCTAssertTrue(client.behind)
+            XCTAssertTrue(client.rows.isEmpty)
+            XCTAssertEqual(saves, 1)
+            if id == stream && answer.utf8.count == 6 {
+                try page(2)
+                XCTAssertEqual(client.rows.map(\.body), ["Wind?", answer])
+                XCTAssertEqual(saves, 2)
+                client.disconnect()
+                XCTAssertThrowsError(try page(1, true))
+                XCTAssertTrue(client.rows.isEmpty)
+            } else {
+                XCTAssertThrowsError(try page(2))
+                XCTAssertTrue(client.rows.isEmpty)
+                XCTAssertEqual(saves, 1)
+            }
+        }
+    }
+
     func testReadEnrollmentNeverUpgradesDuringCatchupOrReconnect() throws {
         let stream = UUID()
         var bookmark: Data?

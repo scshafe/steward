@@ -64,6 +64,8 @@ public final class DesktopSession {
 
     private var state: Bookmark
     public let readOnly: Bool
+    public let snapshot: Data?
+    private var snapshotBytes = 0
     private let persist: (Data) throws -> Void
     private var request: Query?
     private var history: [DesktopRow] = []
@@ -77,7 +79,7 @@ public final class DesktopSession {
     public var draft: String { state.draft }
     public var anchor: Int? { state.anchor }
     public var outcome: Outcome? { state.outcome }
-    public var behind: Bool { history.count < state.head }
+    public var behind: Bool { history.count < max(state.head, boundary ?? 0) }
     public var canSend: Bool {
         !readOnly && visible && !behind && status == .idle && composing && state.key == nil &&
         state.original == nil && Submission.permits(draft) && !draft.contains("\0") &&
@@ -88,8 +90,11 @@ public final class DesktopSession {
         hasRejectedDraft && draft.isEmpty
     }
 
-    public init(stream: UUID, checkpoint: Data?, readOnly: Bool = false, save: @escaping (Data) throws -> Void) throws {
-        self.readOnly = readOnly
+    public init(stream: UUID, checkpoint: Data?, readOnly: Bool = false, snapshot: Data? = nil,
+                save: @escaping (Data) throws -> Void) throws {
+        guard snapshot == nil || snapshot?.count == 32 else { throw Problem.invalid }
+        self.readOnly = readOnly || snapshot != nil
+        self.snapshot = snapshot
         persist = save
         if let checkpoint {
             let stored = try JSONDecoder().decode(Bookmark.self, from: checkpoint)
@@ -97,6 +102,10 @@ public final class DesktopSession {
                   (stored.key != nil) == (stored.outcome == .unknown || stored.outcome == .accepted),
                   stored.original == nil || stored.outcome == .rejected || stored.outcome == .unknown
             else { throw Problem.invalid }
+            if snapshot != nil {
+                guard stored.draft.isEmpty, stored.original == nil, stored.outcome == nil,
+                      stored.key == nil else { throw Problem.invalid }
+            }
             state = stored
         } else {
             state = Bookmark(stream: stream)
@@ -110,6 +119,7 @@ public final class DesktopSession {
         state = next
     }
     public func edit(_ text: String) throws {
+        guard !readOnly else { throw Problem.blocked }
         guard !text.utf8.elementsEqual(draft.utf8) else { return }
         guard text.utf16.count <= 32000 else { throw Problem.blocked }
         var next = state
@@ -135,6 +145,7 @@ public final class DesktopSession {
         boundary = nil
         visible = false
         history.removeAll()
+        snapshotBytes = 0
         status = .offline
         progress = ""
         composing = false
@@ -179,6 +190,19 @@ public final class DesktopSession {
               !p.composing || ((q.action == .claim || composing) && (q.action == .claim || state.epoch == p.epoch)),
               !(p.composing && p.mayClaim) else { throw Problem.invalid }
         for (i, row) in p.rows.enumerated() where row.seq != history.count + i + 1 { throw Problem.invalid }
+        if let snapshot {
+            // A snapshot stream is immutable. Never advance the saved head
+            // or reveal even one page before verifying the whole projection.
+            guard p.status == .idle, !p.composing, !p.mayClaim, p.receipt == nil,
+                  p.epoch == 1, (1...10_000).contains(p.head),
+                  boundary == nil || boundary == p.head else { throw Problem.invalid }
+            snapshotBytes += p.rows.reduce(0) { $0 + $1.body.utf8.count }
+            guard snapshotBytes <= 8 * 1024 * 1024 else { throw Problem.invalid }
+            if history.count + p.rows.count == p.head && !visible {
+                guard Self.snapshotDigest(stream: state.stream, rows: history + p.rows) == snapshot
+                else { throw Problem.invalid }
+            }
+        }
         var next = state
         if let r = p.receipt {
             guard let key = q.lookup, key == state.key, r.id == key.id, r.epoch == key.epoch,
@@ -191,6 +215,12 @@ public final class DesktopSession {
         } else if q.lookup != nil && state.outcome == .accepted { throw Problem.invalid }
         next.epoch = p.epoch
         next.head = p.head
+        if snapshot != nil && history.count + p.rows.count < p.head {
+            if boundary == nil { boundary = p.head }
+            history.append(contentsOf: p.rows)
+            request = nil
+            return
+        }
         if state.head != p.head || state.epoch != p.epoch || state.outcome != next.outcome { try commit(next) }
         history.append(contentsOf: p.rows)
         if boundary == nil { boundary = p.head }
@@ -200,6 +230,15 @@ public final class DesktopSession {
         composing = p.composing
         mayClaim = !readOnly && p.mayClaim
         request = nil
+    }
+
+    static func snapshotDigest(stream: UUID, rows: [DesktopRow]) -> Data {
+        var bytes = Data("desktop-snapshot-v1:\(stream.uuidString)\n".utf8)
+        for row in rows {
+            bytes.append(contentsOf: "\(row.seq):\(row.kind.rawValue):\(row.body.utf8.count):".utf8)
+            bytes.append(contentsOf: row.body.utf8)
+        }
+        return replayDigest(bytes)
     }
 
     // A separate, in-memory counterpart for disconnected native review. It
