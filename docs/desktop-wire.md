@@ -214,7 +214,7 @@ not proof that an external effect succeeded.
   A broader incumbent configuration is **incompatible** with this release.
 - A separately approved development policy may also sign
   `project:{sourceDirs,nodeTest}`. `sourceDirs` explicitly grants access to
-  **all** direct `.js`, `.mjs`, `.swift`, and `.md` source children with safe
+  **all** direct `.js`, `.mjs` and `.swift` source children with safe
   names, present or future, of listed existing relative directories.
   Individually listed files retain their exact narrower grants. Creation is
   exclusive, with file and parent-directory sync. Do not grant a directory
@@ -231,7 +231,8 @@ not proof that an external effect succeeded.
   With this explicit project policy the broker can return a witnessed
   `declined · no action` result for known pre-execution refusals such as an
   unapproved command or file. Its tool result describes the restriction to
-  Pi and must bind an unchanged workspace. This is distinct from a refusal
+  Pi and must bind an unchanged workspace. A normal syntax error reports
+  a line number without echoing source text. This is distinct from a refusal
   of the owner's message. Missing results, exceptions and uncertain effects
   still stop execution. A completed reply does not imply an edit was made.
 - The supervisor must give the model worker an empty directory at the same

@@ -44,7 +44,14 @@ export function queryFiles(cwd, paths, name, args, until) {
     const result = spawnSync(process.execPath, ['--check', '--input-type=module'], {
       input, cwd: '/', env: {}, timeout, maxBuffer: 65536, stdio: 'pipe',
     });
-    check(result.status === 0 && !result.error);
+    check(!result.error && !result.signal);
+    if (result.status === 1) {
+      const diagnostic = result.stderr.toString('utf8');
+      const line = /^\[stdin\]:(\d+)\r?$/m.exec(diagnostic);
+      check(line && /^SyntaxError:/m.test(diagnostic));
+      return reply(`Syntax check failed at line ${line[1]}.`);
+    }
+    check(result.status === 0);
     return reply('Syntax check passed.');
   }
   const root = args.path ?? '.';
@@ -119,7 +126,7 @@ export function fileOperations(path, before, create = false) {
 // recursion or globs. Individually listed files keep their narrower grants.
 export function creatable(policy, path) {
   return typeof path === 'string' && path.length <= 512 &&
-    /^(?:[a-zA-Z0-9_][a-zA-Z0-9_.-]*\/)+[a-zA-Z0-9_][a-zA-Z0-9_.-]*\.(?:mjs|js|swift|md)$/.test(path) &&
+    /^(?:[a-zA-Z0-9_][a-zA-Z0-9_.-]*\/)+[a-zA-Z0-9_][a-zA-Z0-9_.-]*\.(?:mjs|js|swift)$/.test(path) &&
     policy.project?.sourceDirs.includes(dirname(path)) === true;
 }
 
