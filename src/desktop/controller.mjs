@@ -1,4 +1,5 @@
 import { bodyHash, check, exact, identifier, position, uuid } from './journal.mjs';
+import { validCheckpoint } from './checks.mjs';
 
 // The transport authenticates a single enrolled reader. A composing lease
 // requires a fresh gesture on that connection and expires with the channel.
@@ -7,17 +8,18 @@ export function controller(store, { readUntil, sendUntil = 0, exercise = false }
   check(typeof exercise === 'boolean');
   let writer, agent, busy, failure = store.held, progress = '', ready = false;
   let binding = store.checkpoint;
-  let enabled = false;
+  let enabled = false, draining = false, retired = false;
   const authorized = () => now() < readUntil;
-  const writable = () => authorized() && now() < sendUntil && agent && !failure && ready && enabled
+  const writable = () => authorized() && now() < sendUntil && agent && !draining && !failure && ready && enabled
     && (!exercise || !store.hasDecision());
   const stop = () => { failure = true; writer = agent = undefined; progress = ''; };
   const backend = {
     start(send) {
-      check(!agent && !failure && authorized());
+      check(!agent && !draining && !failure && authorized());
       agent = send;
       ready = false;
-      send({ action: 'open', stream: store.stream, epoch: store.epoch, checkpoint: binding });
+      send({ action: 'open', stream: store.stream, epoch: store.epoch, checkpoint: binding,
+        ...(store.origin && { origin: store.origin, state: store.state, sendUntil }) });
     },
     receive(frame) {
       check(agent && !failure && frame.epoch === store.epoch);
@@ -44,16 +46,30 @@ export function controller(store, { readUntil, sendUntil = 0, exercise = false }
           store.event(busy, frame.kind, frame.body);
           progress = '';
         } else {
-          exact(frame, ['action', 'epoch', 'id', 'checkpoint']);
+          exact(frame, ['action', 'epoch', 'id', 'checkpoint', ...(store.origin ? ['proof'] : [])]);
           check(frame.action === 'complete' && validCheckpoint(frame.checkpoint) && binding !== frame.checkpoint);
-          store.finish(busy, frame.checkpoint);
+          store.finish(busy, frame.checkpoint, frame.proof);
           binding = frame.checkpoint;
           busy = undefined;
           progress = '';
         }
       }
     },
-    lost: stop,
+    // Stop admissions first. Only the manager initiating a close *after*
+    // confirmed idle can keep a clean checkpoint. EOF alone never qualifies.
+    drain() {
+      draining = true;
+      if (!failure && agent && ready && !busy) {
+        if (store.origin) {
+          try { agent({ action: 'retire', epoch: store.epoch, checkpoint: binding }); }
+          catch { stop(); return false; }
+        }
+        retired = true;
+        agent = undefined;
+      }
+      return retired;
+    },
+    lost() { if (!retired) stop(); },
   };
   function connect() {
     const channel = uuid();
@@ -95,8 +111,4 @@ export function controller(store, { readUntil, sendUntil = 0, exercise = false }
     };
   }
   return { connect, backend, clean: () => !!binding && !failure && !busy && ready };
-}
-
-function validCheckpoint(value) {
-  return typeof value === 'string' && /^[a-f0-9]{64}:[a-zA-Z0-9_-]{1,128}$/.test(value);
 }

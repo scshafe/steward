@@ -1,0 +1,80 @@
+import { createPublicKey, verify } from 'node:crypto';
+import { check, exact, identifier, position, validCheckpoint } from './checks.mjs';
+import { fingerprint, sha } from './inventory.mjs';
+
+export function validateState(state) {
+  exact(state, ['checkpoint', 'contextHash', 'workspaceHash']);
+  check(validCheckpoint(state.checkpoint) && sha(state.contextHash) && sha(state.workspaceHash));
+}
+
+function decode(value) {
+  check(typeof value === 'string' && value.length > 0 && value.length <= 128);
+  const bytes = Buffer.from(value, 'base64');
+  check(bytes.toString('base64') === value);
+  return bytes;
+}
+
+function key(publicKey) {
+  const bytes = decode(publicKey);
+  const result = createPublicKey({ key: bytes, type: 'spki', format: 'der' });
+  check(result.asymmetricKeyType === 'ed25519' && result.export({ type: 'spki', format: 'der' }).equals(bytes));
+  return result;
+}
+
+export function validateOrigin(origin) {
+  exact(origin, ['manifestHash', 'initial', 'publicKey']);
+  check(sha(origin.manifestHash));
+  validateState(origin.initial);
+  key(origin.publicKey);
+}
+
+export const projectTools = ['read', 'grep', 'find', 'ls', 'edit', 'write', 'bash'];
+
+export function validatePolicy(scope, policy) {
+  exact(policy, projectTools);
+  const names = [];
+  for (const name of projectTools) {
+    const paths = policy[name];
+    check(Array.isArray(paths) && new Set(paths).size === paths.length);
+    for (const path of paths) {
+      check(typeof path === 'string' && path.length <= 512 &&
+        path.split('/').every(s => /^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$/.test(s)));
+      if (name === 'bash') check(path.endsWith('.mjs'));
+    }
+    if (paths.length) names.push(name);
+  }
+  check(scope === 'model' ? !names.length : scope === 'development' && names.length > 0);
+  return names;
+}
+
+export function idle(external) {
+  check(sha(external.receipts) && external.idle === true && external.fenced === true &&
+    external.queued === 0 && external.running === 0 && external.pendingApprovals === 0 && external.unresolved === 0);
+}
+
+// The independent operator signs only after observing the source, outstanding
+// work, policy and writer fence. No signing key or issuance path on the worker.
+export function activationBytes({ stream, epoch, origin, state, scope, until }, observation) {
+  validateOrigin(origin);
+  validateState(state);
+  check(identifier(stream) && position(epoch) && epoch > 0 && position(until) &&
+    ['model', 'development'].includes(scope));
+  exact(observation, ['issued', 'receipts', 'idle', 'fenced', 'queued', 'running', 'pendingApprovals',
+    'unresolved', 'policyHash', 'noOverageConfirmed', 'parityApproved']);
+  idle(observation);
+  check(position(observation.issued) && sha(observation.policyHash) &&
+    observation.noOverageConfirmed === true && observation.parityApproved === true);
+  return Buffer.from(JSON.stringify(['desktop-activation-v2', stream, epoch, origin.manifestHash,
+    state.checkpoint, state.contextHash, state.workspaceHash, scope, until,
+    observation.issued, observation.receipts, observation.policyHash, 'idle-fenced-no-outstanding',
+    'parity-approved', 'subscription-only']));
+}
+
+export function verifyActivation(binding, grant, policy, now = Date.now()) {
+  exact(grant, ['observation', 'signature']);
+  const { observation, signature } = grant;
+  const bytes = activationBytes(binding, observation);
+  check(observation.issued <= now && now - observation.issued <= 300000 && now < binding.until &&
+    binding.until - observation.issued <= 86400000 && observation.policyHash === fingerprint(policy));
+  check(verify(null, bytes, key(binding.origin.publicKey), decode(signature)));
+}

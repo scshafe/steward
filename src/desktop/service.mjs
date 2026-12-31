@@ -8,7 +8,7 @@ import { controller } from './controller.mjs';
 import { send, write, frames, settings, verifyPeer } from './transport.mjs';
 
 const peers = new Set(), servers = [];
-let store, desk, worker, stopping = false;
+let store, desk, worker, stopping = false, draining = false;
 async function listen(path, uid, handle) {
   // Different private, manager-owned setgid directories grant traversal to
   // the dedicated gateway and the worker respectively, never to both.
@@ -46,7 +46,10 @@ async function runtime(socket) {
   worker = socket;
   try {
     desk.backend.start(command => write(socket, command));
-    for await (const frame of frames(socket)) desk.backend.receive(frame);
+    for await (const frame of frames(socket)) {
+      desk.backend.receive(frame);
+      if (draining && desk.backend.drain()) awaitRetirement(socket);
+    }
   } finally {
     desk.backend.lost();
     socket.destroy();
@@ -54,11 +57,21 @@ async function runtime(socket) {
   }
 }
 
+function awaitRetirement(socket) {
+  // Retire is the last frame. Give the worker time to consume it and dispose
+  // the SDK before closing its end; a racing EOF is an ambiguous disconnect.
+  setTimeout(() => socket.destroy(), 1500).unref();
+}
+
 function shutdown(planned) {
   if (stopping) return;
   stopping = true;
   for (const server of servers) server.close();
-  for (const socket of peers) socket.destroy();
+  const retired = planned && desk?.backend.drain();
+  for (const socket of peers) {
+    if (socket === worker && retired) awaitRetirement(socket);
+    else socket.destroy();
+  }
   const clean = planned && desk?.clean();
   store?.close(clean);
   process.exitCode = clean ? 0 : 1;
@@ -75,12 +88,17 @@ async function main() {
   check(lstatSync(readerDir).gid !== lstatSync(workerDir).gid);
   check(cfg.witness && cfg.gatewayUid !== cfg.workerUid && typeof cfg.exercise === 'boolean');
   if (cfg.exercise) check(action === 'initialize' && cfg.readUntil - Date.now() <= 1800000);
-  store = journal(cfg.directory, cfg.stream, action === 'initialize', cfg.witness);
+  else check(cfg.origin);
+  store = journal(cfg.directory, cfg.stream, action === 'initialize', cfg.witness, cfg.origin);
   desk = controller(store, cfg);
   process.once('SIGTERM', () => shutdown(true));
   process.once('SIGINT', () => shutdown(true));
   if (!store.held) await listen(cfg.worker, cfg.workerUid, runtime);
   await listen(cfg.client, cfg.gatewayUid, client);
+  if (cfg.origin && !store.held) setTimeout(() => {
+    draining = true;
+    if (desk.backend.drain()) awaitRetirement(worker);
+  }, Math.max(0, (cfg.sendUntil || cfg.readUntil) - Date.now() - 2000)).unref();
   setTimeout(() => shutdown(true), Math.max(0, cfg.readUntil - Date.now())).unref();
 }
 
