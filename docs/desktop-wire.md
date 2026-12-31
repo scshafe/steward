@@ -40,11 +40,25 @@ The manager only allows access during a bounded operator-approved window.
 Only a separately reviewed connected bundle with `StewardPreviewOnly=false`
 reads `~/Library/Application Support/Steward/Development/connection.json` containing
 `host`, `port`, `user`, `stream` (uppercase UUID), `purpose` (`development`
-for the connected app), and `access` (`read` or `compose`). A read-only
+for the connected app), and `access` (`read`, `snapshot` or `compose`). A read-only
 enrollment cannot claim or submit even if the server offers a lease. Changing
 this setting requires a fresh launch and never grants server authority. The
 rehearsal uses `purpose:rehearsal` in the parent folder and its own Keychain
 service. Never move an old credential into the development directory.
+
+`snapshot` is for an immutable, explicitly labelled export review while the
+terminal retains ownership. Give it a distinct stream, epoch 1 and an
+independently verified `snapshot` pin in the enrollment. The pin is base64
+SHA-256 of UTF-8 `desktop-snapshot-v1:STREAM\n` (uppercase UUID and a single
+LF) followed by each ordered `seq:kind:byteCount:body`, using decimal numbers
+and the exact UTF-8 bytes. No normalization, separator or final newline.
+The client checks the full projection before disclosure or cursor advance,
+on every reconnect. Only idle read-only pages at one fixed head are accepted;
+limit 10,000 rows and 8 MiB of text. A snapshot cannot become a live stream.
+Compare the verification line to the expected pin and count, never count alone.
+An export verifies a selection, not a frozen source, current writer or
+recoverable checkpoint.
+
 The private folder (0700)
 also holds `device` and `known_hosts` (0600; host alias `steward-desktop`).
 The SSH child uses a fixed command, batch mode, no agent, multiplexing or

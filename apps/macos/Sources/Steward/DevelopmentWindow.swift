@@ -33,7 +33,8 @@ final class DevelopmentConnection: ObservableObject {
             } else if let config = try Enrollment.load(for: purpose) {
                 let vault = try DesktopVault(config.stream, purpose: purpose)
                 session = try DesktopSession(stream: config.stream, checkpoint: vault.load(),
-                                             readOnly: Self.verifying || config.access != .compose, save: vault.save)
+                                             readOnly: Self.verifying || config.access != .compose,
+                                             snapshot: config.snapshot, save: vault.save)
                 link = DesktopLink(config)
             } else {
                 message = "This Mac hasn’t been connected yet."
@@ -168,6 +169,10 @@ struct DevelopmentWindow: View {
                         Button("Disconnect") { connection.disconnect() }
                         Button("Development lab", action: showLab)
                     }
+                    if session.snapshot != nil {
+                        Label("Saved Pi snapshot · terminal owns the session", systemImage: "clock")
+                            .fontWeight(.semibold).fixedSize()
+                    }
                     Label(connection.message, systemImage: session.visible ? "lock.fill" : "wifi.slash")
                     Spacer()
                     if let outcome = session.outcome {
@@ -252,7 +257,11 @@ struct DevelopmentWindow: View {
                   !session.composing, !session.mayClaim, !session.rows.isEmpty else { return }
             if let first {
                 guard first == session.rows else { return }
-                print("Development verified: \(first.count) rows, two read-only connections.")
+                if let snapshot = session.snapshot {
+                    print("Snapshot verified: \(first.count) rows, two read-only connections. \(snapshot.base64EncodedString())")
+                } else {
+                    print("Development verified: \(first.count) rows, two read-only connections.")
+                }
                 return
             }
             first = session.rows
