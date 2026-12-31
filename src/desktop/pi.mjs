@@ -3,7 +3,7 @@
 import { lstatSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { check, prompt, supportedText } from './journal.mjs';
+import { check, noReply, prompt, supportedText } from './journal.mjs';
 import { digest, fingerprint as hash, measureRuntime, regular } from './inventory.mjs';
 import { projectTools as tools, validatePolicy, validateState, verifyActivation } from './authority.mjs';
 import { toolClient } from './tools.mjs';
@@ -188,6 +188,18 @@ function executionHash(name, args) {
 }
 
 const summaryHash = c => hash([c.summary, c.firstKeptEntryId, c.tokensBefore, c.usage, c.details]);
+// An explicit empty text block can be an intentional stop. Missing output,
+// unsupported blocks and reasoning alone are not evidence of such a stop.
+function emptyStop(m) {
+  return m.stopReason === 'stop' && m.errorMessage === undefined && Array.isArray(m.content)
+    && m.content.some(c => c.type === 'text')
+    && m.content.every(c => c.type === 'thinking' || (c.type === 'text' && c.text === ''));
+}
+export function finalText(message, streamed, rows) {
+  const answer = textOf(message.content);
+  check(message.stopReason === 'stop' && (answer || (emptyStop(message) && !streamed && !rows.length)));
+  return answer;
+}
 export function verifyAdvance(before, saved, text, answer, observed = [], patches = []) {
   const added = extension(before, saved);
   const calls = [], executed = [], ids = new Set(), changes = [];
@@ -210,7 +222,8 @@ export function verifyAdvance(before, saved, text, answer, observed = [], patche
         (!m.thinkingLevel || m.thinkingLevel === 'max'));
       const declared = Array.isArray(m.content) ? m.content.filter(c => c.type === 'toolCall') : [];
       if (m.stopReason === 'stop') {
-        check(!declared.length && answer && textOf(m.content) === answer);
+        check(!declared.length && textOf(m.content) === answer &&
+          (answer || (emptyStop(m) && added.length === 2)));
         final = true;
       } else {
         check(m.stopReason === 'toolUse' && declared.length);
@@ -298,7 +311,7 @@ export async function openPi(config, opening) {
       prompt(text);
       check(!active && !failed && Date.now() < until && supportedText(text));
       parity();
-      let final = '', idle = false, buffer = '', last = 0;
+      let final, idle = false, buffer = '', last = 0;
       const trace = toolTrace(names), rows = [], patches = [];
       function publish(action, row) {
         if (action === 'event') rows.push(row);
@@ -340,9 +353,10 @@ export async function openPi(config, opening) {
             }
             check(['stop', 'toolUse'].includes(m.stopReason) && m.provider === provider && m.model === modelId &&
               (!m.thinkingLevel || m.thinkingLevel === 'max'));
+            check(final === undefined);
+            if (m.stopReason === 'stop') final = finalText(m, buffer, rows);
             buffer = '';
-            const answer = textOf(m.content);
-            final = m.stopReason === 'stop' ? answer : '';
+            const answer = final ?? textOf(m.content);
             for (const row of chunks('answer', answer)) publish('event', row);
           }
         } catch { failed = true; }
@@ -353,7 +367,7 @@ export async function openPi(config, opening) {
         check(permitted());
         await session.prompt(text, { expandPromptTemplates: false });
         await session.waitForIdle();
-        check(final && idle && permitted());
+        check(final !== undefined && idle && permitted());
         const bytes = snapshot(file, true);
         const next = `${digest(bytes)}:${manager.getLeafId()}`;
         const saved = inspectTree(bytes, config, next);
@@ -368,6 +382,7 @@ export async function openPi(config, opening) {
         tree = saved;
         checkpoint = next;
         parity();
+        if (final === '') publish('event', noReply);
         return { before, after: state, ...result, rowsHash: hash(rows) };
       } catch (error) {
         failed = true;

@@ -144,13 +144,14 @@ async function run() {
     tool('edit', { path, edits: [{ oldText: 'one', newText: 'two' }] }), answer('Two kites.'),
     tool('write', { path, content: '// three\nthrow new Error();\n' }),
     tool('bash', { command: 'node --check kites.mjs', timeout: null }), answer('Three kites.'),
+    answer([{ type: 'text', text: '' }]),
   ] : phase === 'resume' ? [tool('read', { path }), answer('New kite summary.'), answer('Still three.')] :
     [tool('edit', { path, edits: [{ oldText: 'three', newText: 'four' }] }), answer('Unacknowledged.')]);
   const cfg = JSON.parse(readFileSync(`/lab/${phase}.json`, 'utf8'));
   const socket = new Socket({ fd: 3, readable: true, writable: true });
   await workerChannel(cfg, socket, () => assert(!existsSync('/project/.git')), onRetire);
   assert.equal(retired, phase !== 'cut');
-  assert.equal(fake.state.callCount, { first: 9, resume: 3, cut: 2 }[phase]);
+  assert.equal(fake.state.callCount, { first: 10, resume: 3, cut: 2 }[phase]);
   process.stdin.destroy();
 }
 

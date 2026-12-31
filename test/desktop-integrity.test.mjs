@@ -5,12 +5,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
-import { activationBytes, projectTools, validatePolicy, verifyActivation } from '../src/desktop/authority.mjs';
+import { activationBytes, boundaryBytes, projectTools, validatePolicy, verifyActivation } from '../src/desktop/authority.mjs';
 import { controller } from '../src/desktop/controller.mjs';
 import { denied, resultHash, traceHash } from '../src/desktop/effects.mjs';
 import { digest, fingerprint, measureWorkspace } from '../src/desktop/inventory.mjs';
 import { bodyHash, journal, uuid } from '../src/desktop/journal.mjs';
-import { inspectTree, restoreTree, toolTrace, verifyAdvance } from '../src/desktop/pi.mjs';
+import { finalText, inspectTree, restoreTree, toolTrace, verifyAdvance } from '../src/desktop/pi.mjs';
 import { approvedPaths, creatable, fileOperations, permittedRequest, queryFiles } from '../src/desktop/tools.mjs';
 
 function directory(t) {
@@ -38,7 +38,9 @@ function authority() {
     const signature = sign(null, activationBytes(activation, statement), pair.privateKey).toString('base64');
     return { signature, observation: statement };
   };
-  return { binding, policy, grant: issue(binding), issue };
+  const boundary = (next, move) => ({ move,
+    signature: sign(null, boundaryBytes(binding.stream, next, move), pair.privateKey).toString('base64') });
+  return { binding, policy, grant: issue(binding), issue, boundary };
 }
 
 test('fresh authority binds the exact stream, generation, checkpoint, policy, fence and receipt evidence', () => {
@@ -266,6 +268,53 @@ test('Pi descendant proof matches parallel tool outcomes to call order and holds
   }
 });
 
+test('an explicit empty stop without tools is distinct from missing, failed and interrupted output', () => {
+  const { before, added, tree } = branch();
+  const end = { ...added.at(-1), parentId: 'c' };
+  const verify = message => verifyAdvance(before, tree([added[0], { ...end, message }]), 'Change', '');
+  const block = { type: 'text', text: '' };
+  const message = { ...end.message, content: [{ type: 'thinking', thinking: 'private' }, block] };
+  assert.equal(finalText(message, '', []), '');
+  assert.throws(() => finalText(message, 'Provisional text', []));
+  assert.throws(() => finalText(message, '', [{ kind: 'answer', body: 'Earlier output' }]));
+  assert.deepEqual(verify(message), { answerHash: digest(''), answerRows: 0, toolCount: 0, toolHash: fingerprint([]) });
+  for (const patch of [{ stopReason: 'error' }, { stopReason: 'aborted' }, { errorMessage: 'failed' },
+    { content: [] }, { content: undefined }, { content: [{ type: 'thinking' }] }, { content: [{ type: 'text' }] },
+    { content: [block, { type: 'image' }] }, { content: 'Done' }]) {
+    assert.throws(() => verify({ ...message, ...patch }));
+  }
+  assert.throws(() => verifyAdvance(before, tree([added[0]]), 'Change', ''));
+});
+
+test('zero answer rows require the exact no-text notice, an empty answer digest and no effects across restart', t => {
+  const dir = directory(t), witness = directory(t);
+  const { binding: { stream, origin } } = authority();
+  const open = create => journal(dir, stream, create, witness, origin);
+  const store = open(true);
+  store.bind(origin.initial.checkpoint);
+  const id = uuid(), text = 'No reply needed.';
+  const lookup = { id, epoch: store.epoch, base: 0, digest: bodyHash(text) };
+  assert(store.decide(id, store.epoch, 0, text, true));
+  const after = { ...state(1), workspaceHash: store.state.workspaceHash };
+  const notice = { kind: 'notice', body: 'Model stopped without a text reply.' };
+  const proof = { before: store.state, after, answerHash: digest(''), answerRows: 0,
+    toolHash: fingerprint([]), toolCount: 0, rowsHash: fingerprint([notice]) };
+  const finish = patch => store.finish(id, after.checkpoint, { ...proof, ...patch });
+  assert.throws(() => finish({ rowsHash: fingerprint([]) }));
+  store.event(id, notice.kind, notice.body);
+  for (const patch of [{ answerHash: digest('Done') }, { answerRows: 1 }, { toolCount: 1 }, { rowsHash: digest('bad') }]) {
+    assert.throws(() => finish(patch));
+    assert.equal(store.pending(), id);
+  }
+  finish();
+  store.close(true);
+  const resumed = open(false);
+  assert.equal(resumed.page(0, lookup).receipt.status, 'completed');
+  assert(!resumed.decide(id, lookup.epoch, 0, text, true));
+  assert.deepEqual(resumed.page(0).rows.map(r => r.kind), ['owner', 'notice']);
+  resumed.close(true);
+});
+
 test('Pi keeps the exact declaration but proves the executed arguments after optional null removal', () => {
   const { calls, results, before, added, tree } = branch();
   calls[0].arguments = { path: 'kite', offset: null, limit: 5 };
@@ -323,6 +372,52 @@ test('a witness pins origin, request bytes and each completion across restarts a
   db.exec("UPDATE proofs SET proof=replace(proof,'leaf1','leaf9')");
   db.close();
   assert.throws(() => open());
+});
+
+test('a signed offline workspace boundary preserves old proofs and applies once before later turns', t => {
+  const dir = directory(t), witness = directory(t);
+  const { binding: { stream, origin }, boundary } = authority();
+  const first = journal(dir, stream, true, witness, origin);
+  first.bind(origin.initial.checkpoint);
+  function turn(store, n) {
+    const id = uuid(), body = 'Kite';
+    assert(store.decide(id, store.epoch, store.head(), 'Count', true));
+    store.event(id, 'answer', body);
+    const after = { ...state(n), workspaceHash: store.state.workspaceHash };
+    const proof = { before: store.state, after, answerHash: digest(body), answerRows: 1,
+      toolHash: fingerprint([]), toolCount: 0, rowsHash: fingerprint([{ kind: 'answer', body }]) };
+    store.finish(id, after.checkpoint, proof);
+    return { id, proof };
+  }
+  const { id, proof } = turn(first, 1);
+  first.close(true);
+  const next = { ...origin, manifestHash: digest('new checkout'), policyHash: digest('new policy') };
+  const move = { previous: fingerprint(origin), epoch: 1, after: id, proof: fingerprint(proof),
+    workspaceHash: digest('new files') };
+  const signed = boundary(next, move);
+  const pin = value => {
+    const db = new DatabaseSync(join(witness, 'conversation.sqlite'));
+    db.prepare('UPDATE origin SET hash=?').run(fingerprint({ origin: next, boundary: value }));
+    db.close();
+  };
+  const inspect = b => journal(dir, stream, false, witness, next, { inspect: true, boundary: b });
+  assert.throws(() => inspect(signed)); // Still pinned to the prior origin.
+  for (const bad of [{ ...signed, move: { ...move, workspaceHash: digest('substitute') } },
+    boundary(next, { ...move, after: uuid() }), boundary(next, { ...move, proof: digest('other proof') }),
+    boundary(next, { ...move, epoch: 2 })]) {
+    pin(bad);
+    assert.throws(() => inspect(bad));
+  }
+  pin(signed);
+  assert.throws(() => inspect());
+  const prior = inspect(signed);
+  assert.deepEqual(prior.state, { ...proof.after, workspaceHash: move.workspaceHash });
+  const reopened = journal(dir, stream, false, witness, next, { expected: fingerprint(prior), boundary: signed });
+  assert.equal(reopened.page(0, { id, epoch: 1, base: 0, digest: bodyHash('Count') }).receipt.status, 'completed');
+  const later = turn(reopened, 2);
+  reopened.close(true);
+  assert.deepEqual(inspect(signed).state, later.proof.after);
+  assert.equal(later.proof.after.workspaceHash, move.workspaceHash);
 });
 
 test('planned expiry closes admission, drains live work, keeps receipts readable and distinguishes channel loss', t => {
