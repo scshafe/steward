@@ -6,7 +6,7 @@ import { transaction } from '../store.mjs';
 import { check, exact, identifier, position } from './checks.mjs';
 import { validateOrigin, validateState } from './authority.mjs';
 import { digest, fingerprint, sha } from './inventory.mjs';
-import { summarizeEffects } from './effects.mjs';
+import { denialHash, summarizeEffects } from './effects.mjs';
 export { check, exact, identifier, position } from './checks.mjs';
 
 export const frameLimit = 524288;
@@ -266,7 +266,8 @@ export function journal(dir, stream, create = false, witnessDir, origin = null, 
           db.prepare('INSERT INTO witness.effects VALUES(?,?,?)').run(id, prior.length, digest(record));
           const starting = entry.action === 'reserve';
           const name = starting ? entry.name : prior.at(-1).name;
-          add('tool', `${name} · ${starting ? 'started' : 'finished'}`, id);
+          const status = starting ? 'started' : entry.result === denialHash ? 'declined · no action' : 'finished';
+          add('tool', `${name} · ${status}`, id);
         });
       },
       effects,

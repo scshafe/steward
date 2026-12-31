@@ -5,6 +5,10 @@ import { digest, fingerprint, sha } from './inventory.mjs';
 // The manager gets digests directly from the isolated broker. No provider
 // identifiers, filenames, arguments or result bodies on this channel.
 export const resultHash = result => fingerprint([result.content, result.details, result.usage]);
+export const denied = () => ({ content: [{ type: 'text', text:
+  'Declined by the project policy. Nothing ran or changed. Use an approved relative file, literal grep, ' +
+  'node --check on an approved module, or node --test if enabled. Refer other work to the coordinator.' }] });
+export const denialHash = resultHash(denied());
 export const traceHash = calls => fingerprint(calls.map(({ id, name, args, result }) =>
   ({ id: digest(id), name, args, result })));
 
@@ -25,6 +29,7 @@ export function summarizeEffects(entries, workspaceHash) {
       exact(entry, ['action', 'call', 'result', 'after']);
       const { call, result, after } = entry;
       check(entry.action === 'record' && pending && pending.id === call && sha(result) && sha(after));
+      if (result === denialHash) check(after === workspaceHash);
       check(['edit', 'write'].includes(pending.name) || after === workspaceHash);
       workspaceHash = after;
       calls.push({ ...pending, result });

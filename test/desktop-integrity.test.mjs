@@ -7,11 +7,11 @@ import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { activationBytes, projectTools, validatePolicy, verifyActivation } from '../src/desktop/authority.mjs';
 import { controller } from '../src/desktop/controller.mjs';
-import { traceHash } from '../src/desktop/effects.mjs';
+import { denied, resultHash, traceHash } from '../src/desktop/effects.mjs';
 import { digest, fingerprint, measureWorkspace } from '../src/desktop/inventory.mjs';
 import { bodyHash, journal, uuid } from '../src/desktop/journal.mjs';
 import { inspectTree, restoreTree, toolTrace, verifyAdvance } from '../src/desktop/pi.mjs';
-import { approvedPaths, creatable, fileOperations, queryFiles } from '../src/desktop/tools.mjs';
+import { approvedPaths, creatable, fileOperations, permittedRequest, queryFiles } from '../src/desktop/tools.mjs';
 
 function directory(t) {
   const root = mkdtempSync(join(tmpdir(), 'fictional-kite-'));
@@ -374,6 +374,27 @@ function twoChannels(t) {
   return { store, host, id, open, push, effect, reserve, record, finish, clock, request, lookup,
     path: join(main, 'conversation.sqlite') };
 }
+
+test('a preflight denial cannot cover a changed file or stop the next approved tool', t => {
+  const { store, host, effect, reserve, record, finish } = twoChannels(t);
+  const paths = ['kite.mjs'];
+  assert(!permittedRequest('edit', { path: '../kite.mjs' }, paths, false));
+  assert(!permittedRequest('bash', { command: 'node --test' }, paths, false, false));
+  assert(!permittedRequest('bash', { command: 'node --test', extra: 1 }, paths, false, true));
+  assert(!permittedRequest('bash', { command: 'node --check kite.mjs && more' }, paths, false, true));
+  assert(permittedRequest('bash', { command: 'node --test' }, paths, false, true));
+  const call = digest('declined');
+  effect({ ...reserve, call });
+  const refusal = { ...record, call, result: resultHash(denied()) };
+  assert.throws(() => effect(refusal));
+  effect({ ...refusal, after: reserve.before });
+  effect(reserve);
+  effect(record);
+  host.broker({ ...finish, calls: 2 });
+  assert.deepEqual(store.page(2).rows.map(row => row.body),
+    ['edit · started', 'edit · declined · no action', 'edit · started', 'edit · finished']);
+  store.close();
+});
 
 test('only the broker can reserve and confirm tools; an equal count cannot hide a wrong result or checkout', t => {
   const { store, host, id, open, push, effect, reserve, record, finish, path } = twoChannels(t);
