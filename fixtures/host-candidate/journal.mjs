@@ -49,6 +49,7 @@ export function state(db) {
   const { scenario, epoch, clean } = db.prepare('SELECT * FROM owner WHERE id=1').get();
   const decision = db.prepare('SELECT outcome FROM decisions').get();
   const done = db.prepare('SELECT seq FROM completions').get();
+  if (done) assert(decision?.outcome === 'admitted' && done.seq === 3, 'Unbound completion');
   const pending = !!db.prepare('SELECT id FROM pending').get();
   return { scenario, epoch, clean: !!clean, pending, held: !clean || pending,
     outcome: done ? 'completed' : decision?.outcome ?? 'none' };
@@ -135,6 +136,8 @@ export function inspect() {
     assert.equal(db.prepare('PRAGMA integrity_check').get().integrity_check, 'ok');
     assert.equal(db.prepare('PRAGMA foreign_key_check').get(), undefined);
     const decision = db.prepare('SELECT * FROM decisions').get();
+    assert(events.length <= 3 && (!events.length || decision?.outcome === 'admitted'));
+    assert.equal(result.outcome === 'completed', events.length === 3);
     if (decision) {
       assert.equal(decision.epoch, result.epoch);
       assert.equal(decision.requested, result.scenario === 'stale-controller' ? 'stale' : result.epoch);

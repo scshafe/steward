@@ -16,6 +16,11 @@ A provider or tool action is never part of a launch, health check or reconnect.
 
 ## What exists now
 
+The [desktop implementation](desktop-wire.md) adds a separate persistent
+manager, worker, restricted gateway, handoff verifier and native client.
+The preview uses that client's state machine offline. Deployment, active
+conversation parity, witnessed recovery and the live exit test remain gates.
+
 1. **Native rehearsal.** `apps/macos/Sources/StewardCore/DevelopmentExercise.swift`
    puts `SessionReplica` behind **Development lab**. Chat, Terminal and Split
    use its projected rows, composer, receipts and anchors. A deterministic clock
@@ -47,6 +52,12 @@ A provider or tool action is never part of a launch, health check or reconnect.
    sessions only. Distinct manager, fake SDK worker and current/rollback reader
    processes; fixed descriptors and no listener. Offline checks cover 14
    deterministic cases. No supervisor, immutable staging or OS identity setup.
+6. **[Desktop SDK path](desktop-wire.md#isolated-multi-turn-sdk-check).**
+   Pi's HTML export and JSONL, frozen workspace and runtime measurements,
+   read-only first open, signed activation, separately isolated file tools,
+   in-turn threshold compaction, exact descendant restoration and a lost
+   completion. The admission and receipt path is the desktop implementation;
+   inference, authority, transport and custody are still lab-only.
 
 ```sh
 node --test test/development-manager.test.mjs
@@ -56,9 +67,9 @@ swift test --filter DevelopmentTests
 swift test --filter DevelopmentPipeTests
 ```
 
-The Swift and Node exercises are **not** a live transport, authentication,
-production Pi adapter or protected storage. Fixture leases, grants and evidence
-are invented. The manager models one local writer, not distributed fencing.
+The exercises do not establish a live deployment or protected storage.
+Fixture leases, grants and evidence are invented. The manager models one
+local writer, not distributed fencing.
 The tests do not establish custody of any real session.
 
 ## Sequence and gates

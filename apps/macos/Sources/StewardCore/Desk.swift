@@ -83,7 +83,11 @@ public struct Conversation: Identifiable {
             if exercise == nil { localDraft = newValue } else { exercise?.edit(newValue) }
         }
     }
-    public var preview = false
+    private var editorGeneration = UUID()
+    public var preview = false {
+        didSet { if preview != oldValue { editorGeneration = UUID() } }
+    }
+    mutating func leave() { editorGeneration = UUID() }
     public var canPost: Bool {
         if let exercise { return exercise.isCurrent && exercise.view.canSubmit && !exercise.stopped }
         return !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -116,7 +120,7 @@ public struct Conversation: Identifiable {
     // Continuous native editing can emit several keystrokes per render.
     // Reuse the binding only in the same reader, disclosure and composition.
     public mutating func updateDraft(_ text: String, from snapshot: Conversation) {
-        guard snapshot.id == id else { return }
+        guard snapshot.id == id, !preview, editorGeneration == snapshot.editorGeneration else { return }
         if let previous = snapshot.exercise {
             guard exercise?.sameComposition(as: previous) == true else { return }
         } else if exercise != nil { return }
@@ -124,7 +128,8 @@ public struct Conversation: Identifiable {
     }
 
     public func acceptsEditor(_ snapshot: Conversation) -> Bool {
-        guard snapshot.id == id, snapshot.draft.utf8.elementsEqual(draft.utf8) else { return false }
+        guard snapshot.id == id, editorGeneration == snapshot.editorGeneration,
+              snapshot.draft.utf8.elementsEqual(draft.utf8) else { return false }
         if let reader = snapshot.exercise { return exercise?.matches(reader) == true }
         return exercise == nil
     }
@@ -219,6 +224,9 @@ public struct Desk {
     }
 
     public mutating func select(_ index: Int) {
-        if sessions.indices.contains(index) { selected = index }
+        if sessions.indices.contains(index), index != selected {
+            sessions[selected].leave()
+            selected = index
+        }
     }
 }

@@ -35,10 +35,10 @@ export class Conversation {
   #stream;
   #scope;
 
-  constructor(path, { readOnly = false, terminalMode, existingOnly = false, ...limits } = {}) {
+  constructor(path, { readOnly = false, terminalMode, existingOnly = false, reservation, ...limits } = {}) {
     this.#readOnly = readOnly;
     this.#path = path;
-    this.#db = openStore(path, { readOnly, terminalMode, existingOnly });
+    this.#db = openStore(path, { readOnly, terminalMode, existingOnly, reservation });
     try {
       this.#journal = new Journal(this.#db, { readOnly });
       this.#context = new WorkingContext(this.#db, limits);

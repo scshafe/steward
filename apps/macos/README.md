@@ -1,6 +1,12 @@
 # Steward for Mac · development rehearsal
 
-**Native SwiftUI + AppKit prototype. Fictional, in memory, no connection.**
+**Native SwiftUI + AppKit. The supplied preview is fictional and in memory.**
+It opens in the single-conversation window. Choose **Enable composing**, send
+an invented message with ⌘Return, type a second draft, then click **Disconnect**.
+The window should reconnect read-only, recover one sample answer and retain
+the draft. Switch with ⌘1/2/3. **Development lab** opens the older rehearsal;
+returning starts a fresh preview. Neither preview uses SSH, Keychain or Pi.
+The [connected build contract](../../docs/desktop-wire.md) is separate.
 Read the [design proposal](DESIGN.md) and [session ownership plan](../../docs/mac-sessions.md).
 This is not a client for the terminal pilot, an SSH window or a live Pi session.
 The **Development lab** exercises the [M2 continuity model](REHEARSAL.md)

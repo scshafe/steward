@@ -23,7 +23,7 @@ export function send(fd, value) {
 export function receive(fd) {
   const data = Buffer.alloc(limit);
   for (let n = 0; n < limit; n++) {
-    if (readSync(fd, data, n, 1, null) !== 1) throw new Error('Closed channel');
+    if (readSync(fd, data, n, 1, null) !== 1) throw new Error(n ? 'Truncated frame' : 'Closed channel');
     if (data[n] === 10) return decode(data.subarray(0, n + 1));
   }
   throw new Error('Frame too long');

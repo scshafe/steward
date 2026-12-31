@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { ownerLab } from '../fixtures/owner-lab.mjs';
 import { Conversation } from '../src/conversation.mjs';
+import { Journal } from '../src/journal.mjs';
 
 async function fixture(t) {
   const { controls, request } = await ownerLab(t);
@@ -10,6 +11,39 @@ async function fixture(t) {
   await owner('remember', 'fact', 1, 'Paper');
   return { controls, witness: controls.witness, owner };
 }
+
+test('runtime cannot admit unrelated writes even from connections opened before reservation', async t => {
+  const { owner, controls } = await fixture(t);
+  const other = new Conversation(controls.path, { terminalMode: 'live' });
+  const jobs = new Journal(controls.path);
+  let blocked = 0;
+  controls.fault = stage => {
+    if (stage !== 'runtime') return;
+    assert.throws(() => other.remember('fact', 1, 'Unrelated'), /Reservation lost/);
+    assert.throws(() => jobs.submit('other', 'toys', 'Unrelated'), /Reservation lost/);
+    blocked++;
+  };
+  try { await owner('send', 'two', 'Paper kite'); } finally { other.close(); jobs.close(); }
+  assert.equal(blocked, 1);
+  const backup = await owner('inspect-backup');
+  assert.equal(backup.memories.length, 1);
+  assert.equal(backup.events.length, 0);
+});
+
+test('refusals outlive a policy change and a later publication; oversize abandon never reserves', async t => {
+  const { owner, controls, witness } = await fixture(t);
+  const before = witness.current();
+  await assert.rejects(owner('abandon', 'bad', 'x'.repeat(32001)), /size/);
+  assert.equal(before, witness.current());
+  controls.fault = stage => { if (stage === 'reserved') witness.allowChanges = false; };
+  await assert.rejects(owner('send', 'two', 'No'), /rejected/);
+  controls.fault = () => {};
+  witness.allowChanges = true;
+  await owner('send', 'three', 'Different');
+  await assert.rejects(owner('send', 'two', 'No'), /rejected/);
+  await assert.rejects(owner('abandon', 'two', 'Changed'), /already used/);
+  assert.equal(controls.calls, 2);
+});
 
 test('invalid commands are read-only rejections; neither primary nor witness advances', async t => {
   const { controls, owner, witness } = await fixture(t);

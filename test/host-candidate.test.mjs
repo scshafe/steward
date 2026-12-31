@@ -2,7 +2,7 @@
 // Pi dependency, starts an adapter, or needs a profile, sandbox or account.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, mkdtempSync, mkdirSync, openSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -10,7 +10,7 @@ import { test } from 'node:test';
 import { tree, verifySources } from '../fixtures/candidate-release.mjs';
 import { acquire, answer, controller, initialize, parts, state } from '../fixtures/host-candidate/journal.mjs';
 import { current, grants, legacy, protocol } from '../fixtures/host-candidate/readers.mjs';
-import { decode, encode, limit } from '../fixtures/host-candidate/wire.mjs';
+import { decode, encode, limit, receive } from '../fixtures/host-candidate/wire.mjs';
 
 function manager(t) {
   const db = new DatabaseSync(':memory:');
@@ -66,6 +66,40 @@ test('wire includes LF in the cap and rejects corrupt, ambiguous and concatenate
   for (const invalid of [Buffer.from([34, 0x80, 34, 10]), Buffer.from('[]'), Buffer.from('[]\r\n'),
     Buffer.from('{"v":1,"v":2}\n'), Buffer.from('[]\n[]\n'), Buffer.alloc(limit + 1, 10)]) {
     assert.throws(() => decode(invalid));
+  }
+});
+
+test('EOF after any byte of a pending frame is not ordinary peer loss', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'fictional-frames-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, 'input');
+  for (const tag of ['ready','dispatch','delta','final','barrier','call','read','seen']) {
+    const bytes = encode([tag, '🪁', 2]);
+    for (let n = 0; n < bytes.length; n++) {
+      writeFileSync(path, bytes.subarray(0, n));
+      const fd = openSync(path, 'r');
+      try { assert.throws(() => receive(fd), n ? /Truncated/ : /Closed/); } finally { closeSync(fd); }
+    }
+  }
+});
+
+test('a completion cannot override the original rejected admission', t => {
+  const { db, owner, epoch } = manager(t);
+  owner.admit(epoch, false);
+  for (const text of parts) db.prepare("INSERT INTO events(id,kind,text) VALUES('kite-1','delta',?)").run(text);
+  db.prepare("INSERT INTO events(id,kind,text) VALUES('kite-1','final',?)").run(answer);
+  db.exec("INSERT INTO completions VALUES('kite-1',3)");
+  assert.throws(() => state(db), /Unbound/);
+});
+
+test('neither protocol trusts malformed first grants', t => {
+  const { owner, epoch } = manager(t);
+  const desk = grants({ ...owner, stream: 'paper-kites' });
+  for (const version of [1, 2]) {
+    const g = desk.issue(version, 0);
+    for (const patch of [{epoch:null}, {epoch:1}, {handle:null}, {unexpected:true}]) {
+      assert.throws(() => protocol(version).query({ ...g, ...patch }, 0));
+    }
   }
 });
 

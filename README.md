@@ -14,9 +14,13 @@ is a service, a live adapter or a Mac dependency.
 
 **Mac first.** [View the three window studies](apps/macos/study.svg) ·
 [Build the native prototype](apps/macos/README.md) · [Review the design](apps/macos/DESIGN.md).
-Chat, Terminal and Split share the same fictional session. The prototype is
-in memory only; [persistent sessions and reconnect](docs/mac-sessions.md) are
-planned separately. No Mac backend, live Pi attachment or remote setup.
+The preview runs the desktop client state machine against invented data in
+memory. [Desktop protocol and host candidate](docs/desktop-wire.md) covers
+the separately gated SSH channel, durable journal and Pi handoff. No host,
+device enrollment or access to an existing Pi session comes with the build.
+The [desktop SDK drill](docs/desktop-wire.md#isolated-multi-turn-sdk-check)
+exercises the actual Pi adapter, a separate file-tool process, automatic
+compaction, restart and an interrupted completion on a disposable Git project.
 
 **Separate local terminal prototype.** One conversation persists across restarts. By
 default a deterministic responder acknowledges messages and links memory IDs.

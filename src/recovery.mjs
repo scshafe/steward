@@ -81,7 +81,7 @@ export function localBoundary(db, path) {
   return { mode, checkpoint: 'unverified' };
 }
 
-export function openStore(path, { readOnly = false, terminalMode, existingOnly = false } = {}) {
+export function openStore(path, { readOnly = false, terminalMode, existingOnly = false, reservation } = {}) {
   if (readOnly) return new DatabaseSync(path, { readOnly: true });
   const file = ledger(path);
   const exists = lstatSync(path, { throwIfNoEntry: false });
@@ -108,6 +108,9 @@ export function openStore(path, { readOnly = false, terminalMode, existingOnly =
     const marker = point(db);
     if (!creating && (!marker || marker.archived)) throw new RecoveryHold();
     attach(db, path);
+    // A witnessed store can fence the revision trigger to a single connection
+    // capability. Older binaries without this function also fail closed.
+    db.function('reservation_permit', () => reservation ?? null);
     if (creating) {
       transaction(db, () => {
         db.exec(`
@@ -214,6 +217,7 @@ export function activateRestore(path) {
   const db = new DatabaseSync(path);
   try {
     attach(db, path);
+    db.function('reservation_permit', () => null);
     transaction(db, () => {
       checkArchive(db, path);
       db.exec('UPDATE recovery_point SET archived = 0, revision = lower(hex(randomblob(16)))');

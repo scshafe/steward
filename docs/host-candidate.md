@@ -15,10 +15,10 @@ worktree or a filename as provenance. Record the Git object IDs for
 code. Review the code at that commit before invoking even the verifier.
 
 - [Artifact lock](../fixtures/host-candidate.json): SHA-256 of the file itself
-  `95362622adcf59327068ca5a4d7b3afd6298876a8e0ad956075e1bc220613d3b`.
+  `23414816a44a5720eb2dc0cc96174b54e4141488deeac125080ee727b6f82698`.
   The reproducible **logical release ID** (SHA-256 of the compact UTF-8 JSON
   manifest, in verifier field order, no LF) is
-  `f6ec1e6706cd56a852d0e93e0a8ca47e77bcc11b2de8f4d8a8436a191a260340`.
+  `5e929c524beb697c12a69344640f5316496d6a043c05ba7eb46484a14a0c56c8`.
   These are content checks, not signatures or proof of who supplied the files.
 - No build scripts or dependencies to install. The release consists of exactly
   the eight files named in `sources` under [host-candidate](../fixtures/host-candidate/),
@@ -137,7 +137,8 @@ Rows count only journaled deltas and final; `none` means no operation.
 | Replace v2 with v1 during streaming; expire and replace (two cases) | 1 | completed | 3 | clean |
 | Roll back reader after commit, before reading final | 1 | completed | 3 | clean |
 
-**Offline result:** all 14 cases passed, 8 counted fake invocations, zero real
+**Previous offline result (PR #18; rerun required for the new lock):**
+all 14 cases passed, 8 counted fake invocations, zero real
 model or tool calls. The observer counts notifications emitted at the faux
 provider callback on a separate descriptor, correlated by operation and epoch,
 not by manager assertions, deltas or final status. It verifies all process exits
