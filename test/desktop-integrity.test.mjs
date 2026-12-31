@@ -107,7 +107,8 @@ test('a signed source directory grants only direct source children and refuses r
   policy.project = { sourceDirs: ['src'], nodeTest: true };
   validatePolicy('development', policy);
   assert.throws(() => validatePolicy('development', { ...policy, project: { sourceDirs: ['../src'], nodeTest: true } }));
-  for (const path of ['src/../a.js', 'src/.secret.js', 'src/more/b.js', 'src//a.js', 'src/data', 'other/a.js']) {
+  for (const path of ['src/../a.js', 'src/.secret.js', 'src/more/b.js', 'src//a.js', 'src/data', 'other/a.js',
+    'src/AGENTS.md', 'src/notes.md']) {
     assert(!creatable(policy, path));
   }
   assert(creatable(policy, 'src/new.mjs'));
@@ -181,6 +182,9 @@ test('scoped operations have no directory creation, shell, indirect reads or unc
   assert.throws(() => query('grep', { path: '..', pattern: 'other', literal: true }));
   assert.throws(() => query('grep', { pattern: '.*' }));
   assert.equal(query('bash', { command: 'node --check kite.mjs' }), 'Syntax check passed.');
+  writeFileSync(file, '// example\nconst secret = ;\n');
+  assert.equal(query('bash', { command: 'node --check kite.mjs' }), 'Syntax check failed at line 2.');
+  writeFileSync(file, before);
   for (const command of ['node kite.mjs', 'node --check other', 'node --check kite.mjs\nfalse']) {
     assert.throws(() => query('bash', { command }));
   }
