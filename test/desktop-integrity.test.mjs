@@ -266,6 +266,28 @@ test('Pi descendant proof matches parallel tool outcomes to call order and holds
   }
 });
 
+test('Pi keeps the exact declaration but proves the executed arguments after optional null removal', () => {
+  const { calls, results, before, added, tree } = branch();
+  calls[0].arguments = { path: 'kite', offset: null, limit: 5 };
+  Object.assign(calls[1], { name: 'bash', arguments: { command: 'node --test', timeout: null } });
+  Object.assign(results[1], { toolName: 'bash', content: [{ type: 'text', text: 'Tests passed.\n# pass 2\n# fail 0' }] });
+  const trace = toolTrace(['read', 'bash']);
+  for (const c of calls) trace.observe({ type: 'tool_execution_start', toolCallId: c.id, toolName: c.name, args: c.arguments });
+  for (const r of results.toReversed()) trace.observe({ ...r, type: 'tool_execution_end', result: r });
+  const observed = trace.finish();
+  const verify = () => verifyAdvance(before, tree(added), 'Change', 'Done', observed);
+  const executed = [{ path: 'kite', limit: 5 }, { command: 'node --test' }];
+  assert.equal(verify().toolHash, traceHash(observed.map((c, i) => ({ ...c, args: fingerprint(executed[i]) }))));
+  delete calls[1].arguments.timeout;
+  assert.throws(verify); // Removing even the null from the persisted declaration is a mismatch.
+  for (const args of [{ command: 'node --test', timeout: 1 }, { command: 'node --test', extra: null },
+    { command: null }, { command: 'node --test', nested: { timeout: null } }]) {
+    calls[1].arguments = args;
+    observed[1].args = fingerprint(args);
+    assert.equal(verify().toolHash, traceHash([{ ...observed[0], args: fingerprint(executed[0]) }, observed[1]]));
+  }
+});
+
 test('a witness pins origin, request bytes and each completion across restarts and cannot be downgraded', t => {
   const root = directory(t);
   const main = join(root, 'main'), guard = join(root, 'guard');

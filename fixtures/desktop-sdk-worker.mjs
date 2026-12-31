@@ -138,10 +138,12 @@ async function run() {
   const path = 'kites.mjs';
   const answer = ai.fauxAssistantMessage;
   fake.setResponses(phase === 'first' ? [
-    tool('ls', {}), tool('find', { pattern: '*.mjs' }), tool('grep', { pattern: 'one', literal: true }),
-    tool('read', { path }), tool('edit', { path, edits: [{ oldText: 'one', newText: 'two' }] }), answer('Two kites.'),
+    tool('ls', { path: null, limit: null }), tool('find', { pattern: '*.mjs', path: null, limit: null }),
+    tool('grep', { pattern: 'one', literal: true, path: null, glob: null, ignoreCase: null, context: null, limit: null }),
+    tool('read', { path, offset: null, limit: null }),
+    tool('edit', { path, edits: [{ oldText: 'one', newText: 'two' }] }), answer('Two kites.'),
     tool('write', { path, content: '// three\nthrow new Error();\n' }),
-    tool('bash', { command: 'node --check kites.mjs' }), answer('Three kites.'),
+    tool('bash', { command: 'node --check kites.mjs', timeout: null }), answer('Three kites.'),
   ] : phase === 'resume' ? [tool('read', { path }), answer('New kite summary.'), answer('Still three.')] :
     [tool('edit', { path, edits: [{ oldText: 'three', newText: 'four' }] }), answer('Unacknowledged.')]);
   const cfg = JSON.parse(readFileSync(`/lab/${phase}.json`, 'utf8'));
