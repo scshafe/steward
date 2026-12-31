@@ -54,9 +54,10 @@ conversation parity, witnessed recovery and the live exit test remain gates.
    deterministic cases. No supervisor, immutable staging or OS identity setup.
 6. **[Desktop SDK path](desktop-wire.md#isolated-multi-turn-sdk-check).**
    Pi's HTML export and JSONL, frozen workspace and runtime measurements,
-   read-only first open, signed activation, separately isolated file tools,
-   in-turn threshold compaction, exact descendant restoration and a lost
-   completion. The admission and receipt path is the desktop implementation;
+   read-only first open, startup-bound signed activation, separately isolated
+   file tools, direct broker receipts, in-turn threshold compaction, exact
+   descendant restoration and a lost completion after a verified edit.
+   The admission and receipt path is the desktop implementation;
    inference, authority, transport and custody are still lab-only.
 
 ```sh

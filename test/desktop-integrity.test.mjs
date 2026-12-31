@@ -7,6 +7,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { activationBytes, projectTools, validatePolicy, verifyActivation } from '../src/desktop/authority.mjs';
 import { controller } from '../src/desktop/controller.mjs';
+import { traceHash } from '../src/desktop/effects.mjs';
 import { digest, fingerprint, measureWorkspace } from '../src/desktop/inventory.mjs';
 import { bodyHash, journal, uuid } from '../src/desktop/journal.mjs';
 import { inspectTree, restoreTree, toolTrace, verifyAdvance } from '../src/desktop/pi.mjs';
@@ -23,21 +24,29 @@ const state = n => ({ checkpoint: `${digest(`tree-${n}`)}:leaf${n}`,
 
 function authority() {
   const pair = generateKeyPairSync('ed25519');
-  const origin = { manifestHash: digest('frozen'), initial: state(0),
-    publicKey: pair.publicKey.export({ type: 'spki', format: 'der' }).toString('base64') };
   const policy = Object.fromEntries(projectTools.map(name => [name, ['kite.mjs']]));
-  const binding = { origin, state: state(1), stream: uuid(), epoch: 3, scope: 'development', until: 900000 };
+  const origin = { manifestHash: digest('frozen'), initial: state(0),
+    scope: 'development', historyHash: fingerprint([]), policyHash: fingerprint(policy),
+    publicKey: pair.publicKey.export({ type: 'spki', format: 'der' }).toString('base64') };
+  const binding = { origin, state: state(1), stream: uuid(), epoch: 3, scope: 'development', until: 900000,
+    challenge: { nonce: uuid(), receipts: digest('receipt index') } };
   const observation = { issued: 1000, receipts: digest('receipt index'), idle: true, fenced: true,
     queued: 0, running: 0, pendingApprovals: 0, unresolved: 0, parityApproved: true,
     noOverageConfirmed: true, policyHash: fingerprint(policy) };
-  const signature = sign(null, activationBytes(binding, observation), pair.privateKey).toString('base64');
-  return { binding, policy, grant: { signature, observation } };
+  const issue = activation => {
+    const statement = { ...observation, policyHash: activation.origin.policyHash, receipts: activation.challenge.receipts };
+    const signature = sign(null, activationBytes(activation, statement), pair.privateKey).toString('base64');
+    return { signature, observation: statement };
+  };
+  return { binding, policy, grant: issue(binding), issue };
 }
 
 test('fresh authority binds the exact stream, generation, checkpoint, policy, fence and receipt evidence', () => {
   const { binding, grant, policy } = authority();
   verifyActivation(binding, grant, policy, 2000);
   for (const patch of [{ epoch: 4 }, { until: binding.until + 1 }, { scope: 'model' },
+    { challenge: { ...binding.challenge, nonce: uuid() } },
+    { challenge: { ...binding.challenge, receipts: digest('old') } },
     { stream: uuid() }, { state: state(0) }, { origin: authority().binding.origin },
     { origin: { ...binding.origin, manifestHash: digest('replacement') } }]) {
     assert.throws(() => verifyActivation({ ...binding, ...patch }, grant, policy, 2000));
@@ -205,8 +214,8 @@ test('a witness pins origin, request bytes and each completion across restarts a
     const id = uuid(), answer = `Done ${n}`;
     assert(store.decide(id, 1, store.head(), text, true));
     store.event(id, 'answer', answer);
-    const after = state(n);
-    const proof = { before: state(n - 1), after, answerHash: digest(answer), answerRows: 1,
+    const after = { ...state(n), workspaceHash: state(0).workspaceHash };
+    const proof = { before: store.state, after, answerHash: digest(answer), answerRows: 1,
       toolHash: fingerprint([]), toolCount: 0, rowsHash: fingerprint([{ kind: 'answer', body: answer }]) };
     for (const patch of [{ before: state(3) }, { rowsHash: digest('other') }, { toolCount: 1 }, { answerHash: digest('bad') }]) {
       assert.throws(() => store.finish(id, after.checkpoint, { ...proof, ...patch }));
@@ -218,7 +227,7 @@ test('a witness pins origin, request bytes and each completion across restarts a
   assert.throws(() => open(false, null));
   assert.throws(() => open(false, { ...origin, manifestHash: digest('other') }));
   const resumed = open();
-  assert.deepEqual(resumed.state, state(2));
+  assert.deepEqual(resumed.state, { ...state(2), workspaceHash: state(0).workspaceHash });
   resumed.close(true);
   const db = new DatabaseSync(join(main, 'conversation.sqlite'));
   db.exec("DROP TRIGGER stable; UPDATE decisions SET body='different' WHERE status='rejected'");
@@ -260,5 +269,173 @@ test('planned expiry closes admission, drains live work, keeps receipts readable
     const next = journal(root, stream);
     assert.equal(next.held, lost);
     next.close(true);
+  }
+});
+
+function twoChannels(t) {
+  const root = directory(t), { binding: { origin, stream }, issue } = authority();
+  const seed = [{ kind: 'answer', body: 'Selected' }];
+  origin.historyHash = fingerprint(seed);
+  const main = join(root, 'main'), witness = join(root, 'witness');
+  const open = create => journal(main, stream, create, witness, origin);
+  const initial = open(true);
+  assert.throws(() => initial.bind(origin.initial.checkpoint));
+  initial.seed('answer', 'Selected');
+  initial.bind(origin.initial.checkpoint);
+  initial.close(true);
+  const store = open(), epoch = store.epoch, clock = { now: 1000 };
+  const host = controller(store, { readUntil: 2000, sendUntil: 1100 }, () => clock.now);
+  const sent = [], push = frame => host.backend.receive({ ...frame, epoch });
+  host.backend.start(frame => sent.push(frame));
+  const ready = () => push({ action: 'ready', checkpoint: state(0).checkpoint, writable: true, grant: issue(host.activation) });
+  assert.throws(ready);
+  const binding = fingerprint(host.activation);
+  assert.throws(() => host.broker({ action: 'open', binding: digest('stale') }));
+  host.broker({ action: 'open', binding });
+  ready();
+  const channel = host.connect();
+  const request = (action, fields = {}) => channel.request({ v: 1, request: uuid(), action, stream,
+    after: store.head(), ...fields });
+  assert(request('claim').composing);
+  const text = 'Another kite', id = uuid(), lookup = { id, epoch, base: 1, digest: bodyHash(text) };
+  const begin = { action: 'begin', id, workspaceHash: state(0).workspaceHash };
+  assert.throws(() => host.broker(begin));
+  assert.equal(request('submit', { text, lookup }).receipt.status, 'accepted');
+  assert.deepEqual(sent.at(-1), { action: 'run', id, epoch, text });
+  assert.throws(() => host.broker({ ...begin, id: uuid() }));
+  host.broker(begin);
+  assert.throws(() => host.broker(begin));
+  const args = digest('fictional-edit'), result = digest('fictional-result'), call = digest('example-call');
+  const reserve = { action: 'reserve', call, name: 'edit', args, before: state(0).workspaceHash };
+  const record = { action: 'record', call, result, after: state(1).workspaceHash };
+  const effect = entry => host.broker({ action: 'effect', id, entry });
+  const finish = { action: 'finish', id, calls: 1, workspaceHash: record.after };
+  return { store, host, id, open, push, effect, reserve, record, finish, clock, request, lookup,
+    path: join(main, 'conversation.sqlite') };
+}
+
+test('only the broker can reserve and confirm tools; an equal count cannot hide a wrong result or checkout', t => {
+  const { store, host, id, open, push, effect, reserve, record, finish, path } = twoChannels(t);
+  assert.throws(() => push({ action: 'effect', id, entry: reserve }));
+  assert.throws(() => effect(record));
+  assert.throws(() => effect({ ...reserve, before: digest('stale') }));
+  effect(reserve);
+  assert.throws(() => effect(reserve));
+  assert.throws(() => effect({ ...record, call: digest('wrong') }));
+  assert.throws(() => host.broker(finish));
+  effect(record);
+  assert.throws(() => effect(record));
+  assert.throws(() => effect(reserve));
+  assert.throws(() => push({ action: 'event', id, kind: 'tool', body: 'read · finished' }));
+  assert.deepEqual(store.page(2).rows.map(row => row.body), ['edit · started', 'edit · finished']);
+  const rows = [{ kind: 'answer', body: 'Finished' }];
+  for (const row of rows) push({ action: 'event', id, ...row });
+  const tool = { id: 'example-call', name: reserve.name, args: reserve.args, result: record.result };
+  const proof = { before: state(0), after: state(1), answerHash: digest('Finished'), answerRows: 1,
+    toolHash: traceHash([tool]), toolCount: 1, rowsHash: fingerprint(rows) };
+  const complete = patch => push({ action: 'complete', id, checkpoint: state(1).checkpoint, proof: { ...proof, ...patch } });
+  assert.throws(() => complete());
+  assert.throws(() => host.broker({ ...finish, calls: 0 }));
+  host.broker(finish);
+  assert.throws(() => effect({ ...reserve, call: digest('extra') }));
+  for (const field of ['id', 'name', 'args', 'result']) {
+    assert.throws(() => complete({ toolHash: traceHash([{ ...tool, [field]: digest('substitute') }]) }));
+  }
+  assert.throws(() => complete({ after: { ...proof.after, workspaceHash: digest('unrelated') } }));
+  assert.equal(store.pending(), id);
+  complete();
+  assert(host.backend.drain());
+  store.close(host.clean());
+  const resumed = open();
+  assert.deepEqual(resumed.effects(id), [reserve, record]);
+  assert(!resumed.held);
+  resumed.close(true);
+  const db = new DatabaseSync(path);
+  db.prepare("INSERT INTO rows(kind,body,op) VALUES('owner','Invented',?)").run(id);
+  assert.throws(() => open());
+  db.exec('DELETE FROM rows WHERE seq=(SELECT max(seq) FROM rows)');
+  db.exec("UPDATE rows SET body='Substituted' WHERE seq=1");
+  assert.throws(() => open());
+  db.exec("UPDATE rows SET body='Selected' WHERE seq=1; DELETE FROM effects WHERE idx=1");
+  db.close();
+  assert.throws(() => open());
+});
+
+test('even a model-only worker needs a signature for this startup and the exact index including refusals', t => {
+  const root = directory(t), main = join(root, 'main'), guard = join(root, 'guard');
+  const { binding: { origin, stream }, issue } = authority();
+  origin.scope = 'model';
+  origin.policyHash = fingerprint(Object.fromEntries(projectTools.map(name => [name, []])));
+  const open = create => journal(main, stream, create, guard, origin);
+  const seed = open(true);
+  assert.throws(() => controller(seed, { readUntil: 2000, sendUntil: 2000 }));
+  seed.bind(origin.initial.checkpoint);
+  seed.close(true);
+  const paths = [main, guard].map(dir => join(dir, 'conversation.sqlite'));
+  const copies = paths.map(p => readFileSync(p));
+  function startup() {
+    const store = open();
+    const host = controller(store, { readUntil: 2000, sendUntil: 2000 }, () => 1100);
+    host.backend.start(() => {});
+    const ready = grant => host.backend.receive({ action: 'ready', checkpoint: store.checkpoint,
+      epoch: store.epoch, writable: true, ...(grant && { grant }) });
+    assert.throws(() => ready());
+    assert.throws(() => host.broker({ action: 'open', binding: fingerprint(host.activation) }));
+    return { ready, store, host };
+  }
+  const first = startup(), original = issue(first.host.activation);
+  first.ready(original);
+  const refusal = uuid();
+  assert(!first.store.decide(refusal, first.store.epoch, 0, 'Declined', false));
+  first.store.close(true);
+  const next = startup();
+  const receipts = fingerprint([{ id: refusal, epoch: first.store.epoch, base: 0,
+    status: 'rejected', request: bodyHash('Declined'), proof: null }]);
+  assert.equal(next.host.activation.challenge.receipts, receipts);
+  assert.throws(() => next.ready(original));
+  next.store.close(false);
+  // Simulate rollback of BOTH local stores to the same epoch and checkpoint.
+  paths.forEach((path, i) => writeFileSync(path, copies[i]));
+  const old = startup();
+  assert.equal(old.store.epoch, first.store.epoch);
+  assert.deepEqual(old.store.state, first.store.state);
+  assert.notEqual(old.store.challenge.nonce, first.store.challenge.nonce);
+  assert.throws(() => old.ready(original));
+  assert.throws(() => activationBytes(old.host.activation, { ...original.observation, receipts }));
+  assert(!old.host.clean());
+  old.store.close(false);
+});
+
+test('interrupted effects keep the reservation or the independently returned result; neither completes the turn', t => {
+  for (const finished of [false, true]) {
+    const { store, host, id, open, effect, reserve, record, request, lookup, path } = twoChannels(t);
+    effect(reserve);
+    host.backend.lost();
+    if (finished) assert.throws(() => effect(record)); // recorded, no acknowledgement after loss
+    assert.equal(request('read', { lookup }).status, 'held');
+    store.close(host.clean());
+    const restored = open();
+    assert(restored.held && restored.pending() === id && !restored.challenge);
+    assert.deepEqual(restored.effects(id), finished ? [reserve, record] : [reserve]);
+    assert.equal(restored.page(0, lookup).receipt.status, 'accepted');
+    assert.throws(() => restored.effect(id, record));
+    restored.close(true);
+    const db = new DatabaseSync(path);
+    db.exec("UPDATE effects SET entry=replace(entry,'edit','read') WHERE idx=0");
+    db.close();
+    assert.throws(() => open());
+  }
+});
+
+test('an expired grant cannot start a broker operation or discard a result already in flight', t => {
+  for (const started of [false, true]) {
+    const { store, host, id, effect, reserve, record, finish, clock } = twoChannels(t);
+    if (started) effect(reserve);
+    clock.now = 1100;
+    if (started) effect(record);
+    assert.throws(() => effect({ ...reserve, call: digest('late'), before: started ? record.after : reserve.before }));
+    assert.throws(() => host.broker(finish));
+    assert.deepEqual(store.effects(id), started ? [reserve, record] : []);
+    store.close(host.clean());
   }
 });

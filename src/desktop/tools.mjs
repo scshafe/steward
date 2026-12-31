@@ -3,10 +3,12 @@
 // history and model credentials. The supervisor must isolate both processes.
 import { closeSync, constants, fstatSync, fsyncSync, ftruncateSync, openSync, readFileSync, writeSync } from 'node:fs';
 import { dirname, join, matchesGlob } from 'node:path';
+import { Socket } from 'node:net';
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { check, exact, identifier, position } from './checks.mjs';
-import { fingerprint, measureRuntime, measureWorkspace, regular } from './inventory.mjs';
+import { digest, fingerprint, measureRuntime, measureWorkspace, regular } from './inventory.mjs';
+import { resultHash } from './effects.mjs';
 import { validatePolicy, verifyActivation } from './authority.mjs';
 import { frameLimit } from './journal.mjs';
 import { frames, send, settings } from './transport.mjs';
@@ -160,10 +162,17 @@ export async function toolClient(pi, config, binding, permitted, input = process
   };
 }
 
-export async function serveTools(config, input, output) {
+export async function serveTools(config, input, output, control) {
   const { cwd, stream, publicKey, manifestHash, epoch, until, policy, sdk, runtimeHash } = config;
   const names = validatePolicy('development', policy);
   check(process.cwd() === cwd && position(until) && Date.now() < until);
+  const permits = frames(control);
+  async function confirm(frame) {
+    await send(control, frame);
+    const { value } = await permits.next();
+    exact(value, ['ack']);
+    check(value.ack === fingerprint(frame) && Date.now() < until);
+  }
   const measure = () => fingerprint(measureWorkspace(cwd));
   const used = new Set();
   let sequence = 0, pi, operation, workspaceHash, calls;
@@ -181,6 +190,7 @@ export async function serveTools(config, input, output) {
       check(workspaceHash === b.state.workspaceHash && measureRuntime(sdk) === runtimeHash);
       pi = await import(pathToFileURL(sdk));
       check(pi.VERSION === '1.12.0');
+      await confirm({ action, binding: fingerprint(b) });
     } else if (!operation) {
       exact(frame, ['n', 'action', 'operation', 'workspaceHash']);
       check(action === 'begin' && identifier(frame.operation) && !used.has(frame.operation) &&
@@ -188,30 +198,38 @@ export async function serveTools(config, input, output) {
       used.add(frame.operation);
       operation = frame.operation;
       calls = new Set();
+      await confirm({ action, id: operation, workspaceHash });
     } else if (action === 'tool') {
       exact(frame, ['n', 'action', 'operation', 'name', 'call', 'args']);
       const { call, name, args } = frame;
       check(frame.operation === operation && typeof call === 'string' && call && !calls.has(call) &&
         names.includes(name) && measure() === workspaceHash);
       calls.add(call);
+      const fileTool = ['read', 'edit', 'write'].includes(name);
+      if (fileTool) check(policy[name].includes(args.path));
+      const effect = entry => confirm({ action: 'effect', id: operation, entry });
+      const callHash = digest(call);
+      await effect({ action: 'reserve', call: callHash, name, args: fingerprint(args), before: workspaceHash });
+      check(measure() === workspaceHash && Date.now() < until);
       let file, result;
-      if (['read', 'edit', 'write'].includes(name)) {
-        check(policy[name].includes(args.path));
+      if (fileTool) {
         const path = join(cwd, args.path);
         file = fileOperations(path, regular(path));
         result = await definitions(pi, cwd, file)[name].execute(call, args);
       } else result = queryFiles(cwd, policy[name], name, args, until);
-      check(result.content.every(c => c.type === 'text') && Date.now() < until);
+      check(!result.isError && result.content.every(c => c.type === 'text') && Date.now() < until);
       Object.assign(reply, { call, result });
       check(Buffer.byteLength(JSON.stringify(reply)) < frameLimit);
       file?.commit(name, until);
       const after = measure();
       check(['edit', 'write'].includes(name) || after === workspaceHash);
+      await effect({ action: 'record', call: callHash, result: resultHash(result), after });
       workspaceHash = after;
     } else {
       exact(frame, ['n', 'action', 'operation']);
       check(action === 'finish' && frame.operation === operation && measure() === workspaceHash);
       Object.assign(reply, { workspaceHash, calls: calls.size });
+      await confirm({ action, id: operation, workspaceHash, calls: calls.size });
       operation = undefined;
     }
     await send(output, reply);
@@ -227,6 +245,12 @@ if (import.meta.main) {
     const lifetime = config.until - Date.now();
     check(lifetime > 0 && lifetime <= 86400000);
     setTimeout(() => process.exit(1), lifetime).unref();
-    await serveTools(config, process.stdin, process.stdout);
+    const control = new Socket({ fd: 3, readable: true, writable: true });
+    const stop = () => process.exit(1);
+    control.on('error', stop);
+    control.on('end', stop);
+    await serveTools(config, process.stdin, process.stdout, control);
+    control.off('end', stop);
+    control.end();
   } catch { process.exit(1); }
 }

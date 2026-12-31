@@ -6,6 +6,7 @@ import { transaction } from '../store.mjs';
 import { check, exact, identifier, position } from './checks.mjs';
 import { validateOrigin, validateState } from './authority.mjs';
 import { digest, fingerprint, sha } from './inventory.mjs';
+import { summarizeEffects } from './effects.mjs';
 export { check, exact, identifier, position } from './checks.mjs';
 
 export const frameLimit = 524288;
@@ -63,6 +64,12 @@ export function journal(dir, stream, create = false, witnessDir, origin = null) 
         db.prepare('INSERT INTO witness.watermark SELECT ?,revision FROM stamp').run(stream);
         if (origin) {
           db.exec(`CREATE TABLE proofs(id TEXT PRIMARY KEY REFERENCES decisions(id), proof TEXT NOT NULL) STRICT;
+            CREATE INDEX operation_rows ON rows(op,seq);
+            CREATE TABLE witness.events(seq INTEGER PRIMARY KEY, digest TEXT NOT NULL) STRICT;
+            CREATE TABLE effects(id TEXT REFERENCES decisions(id) NOT NULL, idx INTEGER NOT NULL,
+              entry TEXT NOT NULL, PRIMARY KEY(id,idx)) STRICT;
+            CREATE TABLE witness.effects(id TEXT NOT NULL, idx INTEGER NOT NULL, digest TEXT NOT NULL,
+              PRIMARY KEY(id,idx)) STRICT;
             CREATE TABLE witness.requests(id TEXT PRIMARY KEY, digest TEXT NOT NULL) STRICT;
             CREATE TABLE witness.proofs(id TEXT PRIMARY KEY, digest TEXT NOT NULL) STRICT;
             CREATE TABLE witness.origin(hash TEXT PRIMARY KEY) STRICT;`);
@@ -78,7 +85,8 @@ export function journal(dir, stream, create = false, witnessDir, origin = null) 
       check(!db.prepare(`SELECT id,epoch,base,status FROM decisions EXCEPT SELECT * FROM witness.receipts`).get()
         && !db.prepare(`SELECT * FROM witness.receipts EXCEPT SELECT id,epoch,base,status FROM decisions`).get());
       for (const [name, change] of [['epoch', 'UPDATE ON main.binding'], ['append', 'INSERT ON main.rows'],
-        ['decision', 'INSERT ON main.decisions'], ['complete', 'UPDATE ON main.decisions']]) {
+        ['decision', 'INSERT ON main.decisions'], ['complete', 'UPDATE ON main.decisions'],
+        ...(origin ? [['effect', 'INSERT ON main.effects']] : [])]) {
         db.exec(`CREATE TEMP TRIGGER record_${name} AFTER ${change} BEGIN
           UPDATE watermark SET revision=hex(randomblob(32)) WHERE revision=(SELECT revision FROM stamp);
           SELECT CASE WHEN changes()<>1 THEN raise(ABORT,'Stale witness') END;
@@ -100,10 +108,24 @@ export function journal(dir, stream, create = false, witnessDir, origin = null) 
     if (witnessDir) check(!!db.prepare("SELECT 1 FROM witness.sqlite_schema WHERE name='origin'").get() === !!origin);
     check(!db.prepare(`SELECT 1 FROM decisions d WHERE
       (d.status='rejected' AND EXISTS(SELECT 1 FROM rows WHERE op=d.id)) OR
+      (d.status<>'rejected' AND (SELECT count(*) FROM rows WHERE op=d.id AND kind='owner')<>1) OR
       (d.status<>'rejected' AND NOT EXISTS(SELECT 1 FROM rows
         WHERE op=d.id AND seq=d.base+1 AND kind='owner' AND body=d.body)) OR
       (d.status='completed' AND NOT EXISTS(SELECT 1 FROM rows WHERE op=d.id AND kind='answer'))`).get());
     let state = origin?.initial;
+    function verifySeed() {
+      const rows = db.prepare('SELECT seq,kind,body FROM rows WHERE op IS NULL ORDER BY seq').all();
+      check(rows.every(({ seq }, i) => seq === i + 1) &&
+        fingerprint(rows.map(({ kind, body }) => ({ kind, body }))) === origin.historyHash);
+    }
+    function effects(id) {
+      const rows = db.prepare(`SELECT idx,entry,digest FROM main.effects
+        LEFT JOIN witness.effects USING(id,idx) WHERE id=? ORDER BY idx`).all(id);
+      return rows.map(({ idx, entry, digest: hash }, i) => {
+        check(idx === i && digest(entry) === hash);
+        return JSON.parse(entry);
+      });
+    }
     function validateTurn(id, checkpoint, proof) {
       exact(proof, ['before', 'after', 'answerRows', 'answerHash', 'toolHash', 'toolCount', 'rowsHash']);
       validateState(proof.before);
@@ -111,14 +133,27 @@ export function journal(dir, stream, create = false, witnessDir, origin = null) 
       check(fingerprint(proof.before) === fingerprint(state) && proof.after.checkpoint === checkpoint &&
         state.checkpoint !== checkpoint && sha(proof.toolHash) && position(proof.toolCount) &&
         position(proof.answerRows) && proof.answerRows > 0);
+      const audit = summarizeEffects(effects(id), state.workspaceHash);
+      check(!audit.pending && proof.toolHash === audit.toolHash && proof.toolCount === audit.toolCount &&
+        proof.after.workspaceHash === audit.workspaceHash);
       const rows = db.prepare("SELECT kind,body FROM rows WHERE op=? AND kind<>'owner' ORDER BY seq").all(id);
       const answers = rows.filter(r => r.kind === 'answer');
-      check(fingerprint(rows) === proof.rowsHash && answers.length >= proof.answerRows &&
+      check(fingerprint(rows.filter(r => r.kind !== 'tool')) === proof.rowsHash && answers.length >= proof.answerRows &&
         digest(answers.slice(-proof.answerRows).map(r => r.body).join('')) === proof.answerHash &&
         rows.filter(r => r.kind === 'tool').length === proof.toolCount * 2);
     }
     if (origin) {
       check(db.prepare('SELECT hash FROM witness.origin').get()?.hash === fingerprint(origin));
+      check(db.prepare('SELECT count(*) n FROM witness.events').get().n === head());
+      for (const { seq, kind, body, op, digest } of db.prepare(`SELECT seq,kind,body,op,digest
+        FROM main.rows LEFT JOIN witness.events USING(seq)`).iterate()) {
+        check(fingerprint([seq, kind, body, op]) === digest);
+      }
+      if (initial.checkpoint) verifySeed();
+      check(db.prepare('SELECT count(*) AS n FROM witness.effects').get().n ===
+        db.prepare('SELECT count(*) AS n FROM main.effects').get().n);
+      check(!db.prepare(`SELECT 1 FROM main.effects JOIN decisions USING(id) WHERE status='rejected'`).get());
+      if (origin.scope !== 'development') check(!db.prepare('SELECT 1 FROM main.effects').get());
       check(db.prepare('SELECT count(*) AS n FROM witness.requests').get().n ===
         db.prepare('SELECT count(*) AS n FROM decisions').get().n);
       for (const row of db.prepare('SELECT body,digest FROM decisions LEFT JOIN witness.requests USING(id)').iterate()) {
@@ -136,29 +171,41 @@ export function journal(dir, stream, create = false, witnessDir, origin = null) 
         validateTurn(id, record.after.checkpoint, record);
         state = record.after;
       }
+      if (pending()) summarizeEffects(effects(pending()), state.workspaceHash);
       check(initial.checkpoint === state.checkpoint || (!initial.checkpoint && !completed.length && (create || !initial.clean)));
     }
     const held = !initial.clean || !!pending();
     if (!held) db.exec('UPDATE binding SET clean=0, epoch=epoch+1');
     const epoch = info().epoch;
+    // A fresh challenge even if *both* stores are restored in place. An old
+    // signature cannot reopen them. The independent signer must still compare
+    // the receipt index against its own evidence before approving a new one.
+    const challenge = origin && initial.checkpoint && !held ? {
+      nonce: uuid(),
+      receipts: fingerprint(db.prepare(`SELECT r.id,r.epoch,r.base,r.status,q.digest AS request,p.digest AS proof
+        FROM witness.receipts r JOIN witness.requests q USING(id)
+        LEFT JOIN witness.proofs p USING(id) ORDER BY r.id`).all()),
+    } : null;
     const lookup = id => db.prepare('SELECT * FROM decisions WHERE id=?').get(id);
     const add = (kind, body, op = null) => {
       check(['owner', 'answer', 'tool', 'notice'].includes(kind) && typeof body === 'string' &&
         body.isWellFormed() && !body.includes('\0') && body.length <= 64000);
-      db.prepare('INSERT INTO rows(kind,body,op) VALUES(?,?,?)').run(kind, body, op);
+      const { lastInsertRowid: seq } = db.prepare('INSERT INTO rows(kind,body,op) VALUES(?,?,?)').run(kind, body, op);
+      if (origin) db.prepare('INSERT INTO witness.events VALUES(?,?)').run(seq, fingerprint([seq, kind, body, op]));
     };
     // Initial history cannot be published half-imported. A failed import
     // leaves the binding incomplete and forces inspection, never auto-adoption.
     return {
-      stream, epoch, head, pending, held, checkpoint: initial.checkpoint, origin,
+      stream, epoch, head, pending, held, checkpoint: initial.checkpoint, origin, challenge,
       get state() { return state; },
       hasDecision: () => !!db.prepare('SELECT 1 FROM decisions LIMIT 1').get(),
       seed(kind, text) {
         check(!held && !info().checkpoint);
-        add(kind, text);
+        transaction(db, () => add(kind, text));
       },
       bind(checkpoint) {
         check(!held && !info().checkpoint && (!origin || checkpoint === state.checkpoint));
+        if (origin) verifySeed();
         db.prepare('UPDATE binding SET checkpoint=?').run(checkpoint);
       },
       decide(id, generation, base, text, permitted) {
@@ -180,9 +227,23 @@ export function journal(dir, stream, create = false, witnessDir, origin = null) 
         });
       },
       event(id, kind, text) {
-        check(!held && pending() === id && identifier(id) && kind !== 'owner');
-        add(kind, text, id);
+        check(!held && pending() === id && identifier(id) && kind !== 'owner' && (!origin || kind !== 'tool'));
+        transaction(db, () => add(kind, text, id));
       },
+      effect(id, entry) {
+        check(origin?.scope === 'development' && !held && identifier(id) && pending() === id);
+        transaction(db, () => {
+          const prior = effects(id);
+          summarizeEffects([...prior, entry], state.workspaceHash);
+          const record = JSON.stringify(entry);
+          db.prepare('INSERT INTO main.effects VALUES(?,?,?)').run(id, prior.length, record);
+          db.prepare('INSERT INTO witness.effects VALUES(?,?,?)').run(id, prior.length, digest(record));
+          const starting = entry.action === 'reserve';
+          const name = starting ? entry.name : prior.at(-1).name;
+          add('tool', `${name} · ${starting ? 'started' : 'finished'}`, id);
+        });
+      },
+      effects,
       finish(id, checkpoint, proof) {
         transaction(db, () => {
           check(!held && identifier(id) && pending() === id);

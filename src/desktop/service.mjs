@@ -1,14 +1,14 @@
 // One foreground process under the host supervisor, never started by a client.
-import { chmodSync, lstatSync, realpathSync } from 'node:fs';
-import { dirname } from 'node:path';
-import { createServer } from 'node:net';
+import { chmodSync, lstatSync, realpathSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { createServer, Socket } from 'node:net';
 import { once } from 'node:events';
 import { journal, check, position } from './journal.mjs';
 import { controller } from './controller.mjs';
-import { send, write, frames, settings, verifyPeer } from './transport.mjs';
+import { brokerChannel, send, write, frames, settings, verifyPeer } from './transport.mjs';
 
 const peers = new Set(), servers = [];
-let store, desk, worker, stopping = false, draining = false;
+let store, desk, worker, broker, stopping = false, draining = false;
 async function listen(path, uid, handle) {
   // Different private, manager-owned setgid directories grant traversal to
   // the dedicated gateway and the worker respectively, never to both.
@@ -72,6 +72,10 @@ function shutdown(planned) {
     if (socket === worker && retired) awaitRetirement(socket);
     else socket.destroy();
   }
+  if (broker && !broker.destroyed) {
+    if (retired) awaitRetirement(broker);
+    else broker.destroy();
+  }
   const clean = planned && desk?.clean();
   store?.close(clean);
   process.exitCode = clean ? 0 : 1;
@@ -95,6 +99,19 @@ async function main() {
   process.once('SIGINT', () => shutdown(true));
   if (!store.held) await listen(cfg.worker, cfg.workerUid, runtime);
   await listen(cfg.client, cfg.gatewayUid, client);
+  if (desk.activation) {
+    check(Date.now() < cfg.sendUntil);
+    if (desk.activation.scope === 'development') {
+      broker = new Socket({ fd: 3, readable: true, writable: true });
+      brokerChannel(desk, broker).catch(() => {}).finally(() => {
+        if (!desk.clean()) worker?.destroy();
+      });
+    }
+    // A trusted supervisor passes this one opening to an independent signer.
+    // Neither an old grant nor a stale file can authorize another launch.
+    writeFileSync(join(cfg.directory, `activation-${store.epoch}.json`), JSON.stringify(desk.activation),
+      { mode: 0o600, flag: 'wx', flush: true });
+  }
   if (cfg.origin && !store.held) setTimeout(() => {
     draining = true;
     if (desk.backend.drain()) awaitRetirement(worker);

@@ -3,7 +3,7 @@
 import { lstatSync, realpathSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { check, identifier } from './journal.mjs';
-import { inspectTree } from './pi.mjs';
+import { history, inspectTree } from './pi.mjs';
 import { digest, fingerprint, measureRuntime, measureWorkspace, regular, sha, syncDirectory } from './inventory.mjs';
 import { idle, validateOrigin, validatePolicy } from './authority.mjs';
 import { settings } from './transport.mjs';
@@ -16,8 +16,9 @@ const clean = path => {
 
 export function originFor(manifest, publicKey) {
   check(manifest.version === 2);
-  const { checkpoint, contextHash, workspaceHash } = manifest;
-  const origin = { manifestHash: fingerprint(manifest), initial: { checkpoint, contextHash, workspaceHash }, publicKey };
+  const { checkpoint, contextHash, workspaceHash, approvedScope: scope, historyHash } = manifest;
+  const origin = { manifestHash: fingerprint(manifest), initial: { checkpoint, contextHash, workspaceHash },
+    publicKey, scope, historyHash, policyHash: fingerprint(manifest.policy) };
   validateOrigin(origin);
   return origin;
 }
@@ -59,7 +60,8 @@ export function capture(bytes, html, attestation) {
   check((model.message?.provider ?? model.provider) === 'openai-codex' &&
     (model.message?.model ?? model.modelId) === 'gpt-6.3-astra');
   return { version, stream, session, cwd, checkpoint, sdkHash, instructions, approvedScope: attestation.scope,
-    ...(version === 2 && { sourceSize: bytes.length, contextHash, runtimeHash, policy, workspaceHash: fingerprint(worktree) }),
+    ...(version === 2 && { sourceSize: bytes.length, contextHash, runtimeHash, policy,
+      historyHash: fingerprint([...history(tree.branch)]), workspaceHash: fingerprint(worktree) }),
     branchHash: fingerprint(tree.branch), toolsHash: fingerprint(live.tools),
     promptHash: digest(live.systemPrompt), ...(version === 1 && { worktreeHash: fingerprint(worktree) }),
     externalHash: fingerprint(external) };

@@ -4,6 +4,7 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { check, frameLimit } from './journal.mjs';
+import { fingerprint } from './inventory.mjs';
 
 export function settings(path) {
   const st = lstatSync(path);
@@ -39,6 +40,20 @@ export function write(socket, value) {
 
 export async function send(socket, value) {
   if (!write(socket, value)) await once(socket, 'drain');
+}
+
+// The two ends of an inherited, private socket pair, never multiplexed onto
+// the worker's command channel. Only acknowledge after the manager commits.
+export async function brokerChannel(desk, socket) {
+  try {
+    for await (const frame of frames(socket)) {
+      desk.broker(frame);
+      await send(socket, { ack: fingerprint(frame) });
+    }
+  } finally {
+    desk.backend.lost();
+    socket.destroy();
+  }
 }
 
 export async function verifyPeer(socket, uid) {

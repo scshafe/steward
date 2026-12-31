@@ -1,5 +1,8 @@
 import { bodyHash, check, exact, identifier, position, uuid } from './journal.mjs';
 import { validCheckpoint } from './checks.mjs';
+import { fingerprint } from './inventory.mjs';
+import { summarizeEffects } from './effects.mjs';
+import { verifyGrant } from './authority.mjs';
 
 // The transport authenticates a single enrolled reader. A composing lease
 // requires a fresh gesture on that connection and expires with the channel.
@@ -9,17 +12,60 @@ export function controller(store, { readUntil, sendUntil = 0, exercise = false }
   let writer, agent, busy, failure = store.held, progress = '', ready = false;
   let binding = store.checkpoint;
   let enabled = false, draining = false, retired = false;
+  const activation = store.origin && sendUntil && !store.held ? { stream: store.stream, epoch: store.epoch, origin: store.origin,
+    state: store.state, scope: store.origin.scope, until: sendUntil, challenge: store.challenge } : null;
+  if (activation) check(store.challenge && binding && !store.held);
+  const needsBroker = activation?.scope === 'development';
+  let brokerPhase = needsBroker ? 'opening' : undefined;
   const authorized = () => now() < readUntil;
   const writable = () => authorized() && now() < sendUntil && agent && !draining && !failure && ready && enabled
     && (!exercise || !store.hasDecision());
   const stop = () => { failure = true; writer = agent = undefined; progress = ''; };
+  // Only the supervisor's separate broker descriptor can call this method.
+  // The model worker never forwards a permit or its own effect evidence.
+  function broker(frame) {
+    check(needsBroker && !retired);
+    if (brokerPhase === 'opening') {
+      exact(frame, ['action', 'binding']);
+      check(!failure && agent && !ready && frame.action === 'open' &&
+        frame.binding === fingerprint(activation) && now() < sendUntil);
+      brokerPhase = 'idle';
+      return;
+    }
+    check(ready && busy && frame.id === busy);
+    if (frame.action === 'effect' && frame.entry?.action === 'record') {
+      // A result already in flight is evidence even if the worker just died.
+      exact(frame, ['action', 'id', 'entry']);
+      check(brokerPhase === 'active');
+      store.effect(busy, frame.entry);
+      check(!failure);
+      return;
+    }
+    check(!failure && now() < sendUntil && authorized());
+    if (frame.action === 'begin') {
+      exact(frame, ['action', 'id', 'workspaceHash']);
+      check(brokerPhase === 'idle' && frame.workspaceHash === store.state.workspaceHash);
+      brokerPhase = 'active';
+    } else if (frame.action === 'effect') {
+      exact(frame, ['action', 'id', 'entry']);
+      check(brokerPhase === 'active' && frame.entry.action === 'reserve');
+      store.effect(busy, frame.entry);
+    } else {
+      exact(frame, ['action', 'id', 'workspaceHash', 'calls']);
+      check(frame.action === 'finish' && brokerPhase === 'active');
+      const audit = summarizeEffects(store.effects(busy), store.state.workspaceHash);
+      check(!audit.pending && audit.workspaceHash === frame.workspaceHash && audit.toolCount === frame.calls);
+      brokerPhase = 'finished';
+    }
+  }
   const backend = {
     start(send) {
       check(!agent && !draining && !failure && authorized());
       agent = send;
       ready = false;
       send({ action: 'open', stream: store.stream, epoch: store.epoch, checkpoint: binding,
-        ...(store.origin && { origin: store.origin, state: store.state, sendUntil }) });
+        ...(store.origin && { origin: store.origin, state: store.state, sendUntil,
+          challenge: activation?.challenge ?? null }) });
     },
     receive(frame) {
       check(agent && !failure && frame.epoch === store.epoch);
@@ -28,8 +74,10 @@ export function controller(store, { readUntil, sendUntil = 0, exercise = false }
         check(!ready && !binding);
         store.seed(frame.kind, frame.body);
       } else if (frame.action === 'ready') {
-        exact(frame, ['action', 'epoch', 'checkpoint', 'writable']);
+        exact(frame, ['action', 'epoch', 'checkpoint', 'writable', ...(activation ? ['grant'] : [])]);
         check(!ready && validCheckpoint(frame.checkpoint) && typeof frame.writable === 'boolean');
+        if (store.origin) check(frame.writable === !!activation && (!needsBroker || brokerPhase === 'idle'));
+        if (activation) verifyGrant(activation, frame.grant, now());
         if (!binding) store.bind(frame.checkpoint);
         else check(binding === frame.checkpoint);
         binding = frame.checkpoint;
@@ -48,7 +96,9 @@ export function controller(store, { readUntil, sendUntil = 0, exercise = false }
         } else {
           exact(frame, ['action', 'epoch', 'id', 'checkpoint', ...(store.origin ? ['proof'] : [])]);
           check(frame.action === 'complete' && validCheckpoint(frame.checkpoint) && binding !== frame.checkpoint);
+          check(!needsBroker || brokerPhase === 'finished');
           store.finish(busy, frame.checkpoint, frame.proof);
+          if (needsBroker) brokerPhase = 'idle';
           binding = frame.checkpoint;
           busy = undefined;
           progress = '';
@@ -110,5 +160,5 @@ export function controller(store, { readUntil, sendUntil = 0, exercise = false }
       },
     };
   }
-  return { connect, backend, clean: () => !!binding && !failure && !busy && ready };
+  return { connect, backend, broker, activation, clean: () => !!binding && !failure && !busy && ready };
 }
