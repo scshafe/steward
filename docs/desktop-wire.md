@@ -228,6 +228,12 @@ not proof that an external effect succeeded.
   `{request,passed,summary}` where `request` fingerprints the exact frame;
   a failed test is reported as a failed test, not a lost operation. Do not
   enable this policy without that runner. It never permits a general shell.
+  With this explicit project policy the broker can return a witnessed
+  `declined · no action` result for known pre-execution refusals such as an
+  unapproved command or file. Its tool result describes the restriction to
+  Pi and must bind an unchanged workspace. This is distinct from a refusal
+  of the owner's message. Missing results, exceptions and uncertain effects
+  still stop execution. A completed reply does not imply an edit was made.
 - The supervisor must give the model worker an empty directory at the same
   `cwd`, with only a staged candidate, instructions, isolated profile and
   required runtime. Cross-connect its stdin/stdout to the broker's stdout/stdin.

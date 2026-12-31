@@ -9,7 +9,7 @@ import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { check, exact, identifier, position } from './checks.mjs';
 import { digest, fingerprint, measureRuntime, measureWorkspace, regular, syncDirectory } from './inventory.mjs';
-import { resultHash } from './effects.mjs';
+import { denied, resultHash } from './effects.mjs';
 import { validatePolicy, verifyActivation } from './authority.mjs';
 import { frameLimit } from './journal.mjs';
 import { frames, send, settings } from './transport.mjs';
@@ -32,9 +32,9 @@ function textFile(bytes) {
 // Directory tools see a virtual tree made exclusively of the approved files.
 // Never turn a path, pattern or command string into a shell invocation.
 export function queryFiles(cwd, paths, name, args, until) {
+  check(['bash', 'ls', 'find', 'grep'].includes(name) && permittedRequest(name, args, paths, false, false));
   const reply = text => ({ content: [{ type: 'text', text: text || 'No matches' }] });
   if (name === 'bash') {
-    exact(args, ['command']);
     const path = paths.find(p => args.command === `node --check ${p}`);
     check(path && path.endsWith('.mjs'));
     const input = regular(join(cwd, path));
@@ -49,22 +49,15 @@ export function queryFiles(cwd, paths, name, args, until) {
   }
   const root = args.path ?? '.';
   const limit = args.limit ?? 100;
-  check(typeof root === 'string' && Number.isSafeInteger(limit) && limit >= 1 && limit <= 1000);
-  const allowed = ['path', 'limit', ...(name === 'ls' ? [] : ['pattern']),
-    ...(name === 'grep' ? ['literal', 'ignoreCase'] : [])];
-  check(Object.keys(args).every(key => allowed.includes(key)));
   const prefix = root === '.' ? '' : root + '/';
   const files = paths.filter(p => p.startsWith(prefix) || (name === 'grep' && p === root)).sort();
   check(files.length);
   const show = rows => reply(rows.slice(0, limit).join('\n').slice(0, 32000).toWellFormed());
   const relative = files.map(p => p.slice(prefix.length));
   if (name === 'ls') return show([...new Set(relative.map(p => p.replace(/\/.*/, '/')))]);
-  check(typeof args.pattern === 'string' && args.pattern.length > 0 && args.pattern.length <= 256);
   if (name === 'find') {
-    check(/^[\w*?./-]+$/.test(args.pattern) && !args.pattern.includes('..'));
     return show(relative.filter(p => matchesGlob(p, args.pattern)));
   }
-  check(name === 'grep' && args.literal === true && !/[\r\n\0]/.test(args.pattern));
   const normalize = s => args.ignoreCase ? s.toLowerCase() : s;
   const matches = [], needle = normalize(args.pattern);
   for (const path of files) {
@@ -148,6 +141,29 @@ export function approvedPaths(cwd, policy, name) {
 
 function projectFile(policy, path) {
   return ['read', 'grep', 'find', 'ls', 'edit', 'write', 'bash'].some(name => policy[name].includes(path));
+}
+
+// Decide only expected, pre-execution policy refusals. Exceptions, lost
+// replies and anything that might have crossed the effect boundary still hold.
+export function permittedRequest(name, args, paths, create, runner) {
+  if (name === 'bash') {
+    return Object.hasOwn(args, 'command') && Object.keys(args).length === 1 && ((!!runner && args.command === 'node --test') ||
+      paths.some(path => path.endsWith('.mjs') && args.command === `node --check ${path}`));
+  }
+  if (['read', 'write', 'edit'].includes(name)) return paths.includes(args.path) || (name === 'write' && create);
+  if (!['grep', 'ls', 'find'].includes(name)) return false;
+  const root = args.path ?? '.';
+  if (typeof root !== 'string' || !paths.length) return false;
+  if (root !== '.' && !paths.some(p => p.startsWith(root + '/') || (name === 'grep' && p === root))) return false;
+  const limit = args.limit ?? 100;
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 1000) return false;
+  const allowed = ['path', 'limit', ...(name === 'ls' ? [] : ['pattern']),
+    ...(name === 'grep' ? ['literal', 'ignoreCase'] : [])];
+  if (!Object.keys(args).every(key => allowed.includes(key))) return false;
+  if (name === 'ls') return true;
+  if (typeof args.pattern !== 'string' || !args.pattern.length || args.pattern.length > 256) return false;
+  return name === 'grep' ? args.literal === true && !/[\r\n\0]/.test(args.pattern)
+    : /^[\w*?./-]+$/.test(args.pattern) && !args.pattern.includes('..');
 }
 
 // No project code ever runs as the broker. A fixed command goes to a
@@ -260,13 +276,15 @@ export async function serveTools(config, input, output, control, runner) {
       const paths = approvedPaths(cwd, policy, name);
       const create = name === 'write' && !paths.includes(args.path) && creatable(policy, args.path)
         && !projectFile(policy, args.path);
-      if (fileTool) check(paths.includes(args.path) || create);
+      const refuse = !!policy.project && !permittedRequest(name, args, paths, create, runner);
+      if (fileTool && !refuse) check(paths.includes(args.path) || create);
       const effect = entry => confirm({ action: 'effect', id: operation, entry });
       const callHash = digest(call);
       await effect({ action: 'reserve', call: callHash, name, args: fingerprint(args), before: workspaceHash });
       check(measure() === workspaceHash && Date.now() < until);
       let file, result;
-      if (fileTool) {
+      if (refuse) result = denied();
+      else if (fileTool) {
         const path = join(cwd, args.path);
         file = fileOperations(path, create ? undefined : regular(path), create);
         result = await definitions(pi, cwd, file)[name].execute(call, args);
@@ -279,7 +297,7 @@ export async function serveTools(config, input, output, control, runner) {
       check(Buffer.byteLength(JSON.stringify(reply)) < frameLimit);
       file?.commit(name, until);
       const after = measure();
-      check(['edit', 'write'].includes(name) || after === workspaceHash);
+      check((!refuse && ['edit', 'write'].includes(name)) || after === workspaceHash);
       await effect({ action: 'record', call: callHash, result: resultHash(result), after });
       workspaceHash = after;
     } else {
