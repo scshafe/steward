@@ -22,8 +22,9 @@ function key(publicKey) {
 }
 
 export function validateOrigin(origin) {
-  exact(origin, ['manifestHash', 'initial', 'publicKey']);
-  check(sha(origin.manifestHash));
+  exact(origin, ['manifestHash', 'initial', 'publicKey', 'scope', 'historyHash', 'policyHash']);
+  check(sha(origin.manifestHash) && sha(origin.historyHash) && sha(origin.policyHash) &&
+    ['development', 'model'].includes(origin.scope));
   validateState(origin.initial);
   key(origin.publicKey);
 }
@@ -54,27 +55,34 @@ export function idle(external) {
 
 // The independent operator signs only after observing the source, outstanding
 // work, policy and writer fence. No signing key or issuance path on the worker.
-export function activationBytes({ stream, epoch, origin, state, scope, until }, observation) {
+export function activationBytes({ stream, epoch, origin, state, scope, until, challenge }, observation) {
   validateOrigin(origin);
   validateState(state);
+  exact(challenge, ['nonce', 'receipts']);
   check(identifier(stream) && position(epoch) && epoch > 0 && position(until) &&
-    ['model', 'development'].includes(scope));
+    scope === origin.scope && identifier(challenge.nonce));
   exact(observation, ['issued', 'receipts', 'idle', 'fenced', 'queued', 'running', 'pendingApprovals',
     'unresolved', 'policyHash', 'noOverageConfirmed', 'parityApproved']);
   idle(observation);
-  check(position(observation.issued) && sha(observation.policyHash) &&
+  check(position(observation.issued) && observation.policyHash === origin.policyHash &&
+    observation.receipts === challenge.receipts &&
     observation.noOverageConfirmed === true && observation.parityApproved === true);
-  return Buffer.from(JSON.stringify(['desktop-activation-v2', stream, epoch, origin.manifestHash,
+  return Buffer.from(JSON.stringify(['desktop-activation-v2', stream, epoch, fingerprint(origin), challenge.nonce,
     state.checkpoint, state.contextHash, state.workspaceHash, scope, until,
     observation.issued, observation.receipts, observation.policyHash, 'idle-fenced-no-outstanding',
     'parity-approved', 'subscription-only']));
 }
 
-export function verifyActivation(binding, grant, policy, now = Date.now()) {
+export function verifyGrant(binding, grant, now = Date.now()) {
   exact(grant, ['observation', 'signature']);
   const { observation, signature } = grant;
   const bytes = activationBytes(binding, observation);
   check(observation.issued <= now && now - observation.issued <= 300000 && now < binding.until &&
-    binding.until - observation.issued <= 86400000 && observation.policyHash === fingerprint(policy));
+    binding.until - observation.issued <= 86400000);
   check(verify(null, bytes, key(binding.origin.publicKey), decode(signature)));
+}
+
+export function verifyActivation(binding, grant, policy, now = Date.now()) {
+  check(fingerprint(policy) === binding.origin.policyHash);
+  verifyGrant(binding, grant, now);
 }

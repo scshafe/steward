@@ -7,6 +7,7 @@ import { check, prompt, supportedText } from './journal.mjs';
 import { digest, fingerprint as hash, measureRuntime, regular } from './inventory.mjs';
 import { projectTools as tools, validatePolicy, validateState, verifyActivation } from './authority.mjs';
 import { toolClient } from './tools.mjs';
+import { resultHash, traceHash } from './effects.mjs';
 export { digest } from './inventory.mjs';
 
 const provider = 'openai-codex';
@@ -149,7 +150,6 @@ function extension(before, saved) {
 
 // Keep only hashes and call identity in memory. Starts follow declaration
 // order; parallel tools can end out of order. Every result must be successful.
-const resultHash = result => hash([result.content, result.details, result.usage]);
 export function toolTrace(names) {
   const calls = new Map();
   return {
@@ -214,7 +214,7 @@ export function verifyAdvance(before, saved, text, answer, observed = [], patche
     }
   }
   check(final && hash(calls) === hash(observed) && hash(changes) === hash(patches));
-  return { toolCount: calls.length, toolHash: hash(calls), answerHash: digest(answer),
+  return { toolCount: calls.length, toolHash: traceHash(calls), answerHash: digest(answer),
     answerRows: [...chunks('answer', answer)].length };
 }
 
@@ -229,7 +229,8 @@ export async function openPi(config, opening) {
   let state = opening.state;
   validateState(state);
   check(state.checkpoint === checkpoint);
-  const binding = { stream: config.stream, epoch: opening.epoch, origin: opening.origin, state, scope, until };
+  const binding = { stream: config.stream, epoch: opening.epoch, origin: opening.origin, state, scope, until,
+    challenge: opening.challenge };
   const names = validatePolicy(scope, config.policy);
   verifyActivation(binding, config.grant, config.policy);
   check(digest(regular(sdk)) === config.sdkHash && measureRuntime(sdk) === config.runtimeHash);
@@ -293,8 +294,8 @@ export async function openPi(config, opening) {
           if (event.type === 'agent_settled') idle = true;
           if (event.type === 'tool_execution_start' || event.type === 'tool_execution_end') {
             check(scope === 'development' && names.includes(event.toolName));
-            const status = event.type === 'tool_execution_start' ? 'started' : event.isError ? 'failed' : 'finished';
-            publish('event', { kind: 'tool', body: activity(event.toolName, status) });
+            // Only the broker's durable reservation and result can publish
+            // activity. The SDK events independently verify the saved trace.
             trace.observe(event);
           }
           if (event.type === 'compaction_start') publish('event', { kind: 'notice', body: 'Compacting context' });

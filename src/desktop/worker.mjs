@@ -33,20 +33,22 @@ export async function workerChannel(options, socket, assertFence, onRetire) {
   for await (const cmd of frames(socket)) {
     if (!adapter) {
       exact(cmd, ['action', 'stream', 'epoch', 'checkpoint',
-        ...(cfg.version === 2 ? ['origin', 'state', 'sendUntil'] : [])]);
+        ...(cfg.version === 2 ? ['origin', 'state', 'sendUntil', 'challenge'] : [])]);
       check(cmd.action === 'open' && cmd.stream === cfg.stream && position(cmd.epoch) && cmd.epoch > 0);
       epoch = cmd.epoch;
       if (cfg.version === 2) {
         check(fingerprint(cmd.origin) === fingerprint(originFor(evidence, options.publicKey)) &&
           cmd.state.checkpoint === (cmd.checkpoint ?? cfg.checkpoint) &&
-          (cfg.scope === 'read' ? cmd.sendUntil === 0 : cmd.sendUntil === cfg.until));
+          (cfg.scope === 'read' ? cmd.sendUntil === 0 && cmd.challenge === null :
+            !!cmd.checkpoint && cmd.sendUntil === cfg.until && cmd.challenge));
       }
       adapter = await openPi(cfg, cmd);
       assertFence();
       if (!cmd.checkpoint) {
         for (const row of history(adapter.tree.branch)) await send(socket, { action: 'seed', epoch, ...row });
       }
-      await send(socket, { action: 'ready', epoch, checkpoint: adapter.checkpoint, writable: adapter.writable });
+      await send(socket, { action: 'ready', epoch, checkpoint: adapter.checkpoint, writable: adapter.writable,
+        ...(adapter.writable && { grant: cfg.grant }) });
     } else if (cmd.action === 'retire') {
       exact(cmd, ['action', 'epoch', 'checkpoint']);
       check(cfg.version === 2 && cmd.epoch === epoch && cmd.checkpoint === adapter.checkpoint);

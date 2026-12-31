@@ -13,7 +13,7 @@ See [the exit test and approval boundaries](development-session.md).
 | `src/desktop/gateway.mjs CLIENT_SOCKET MANAGER_UID` | Dedicated SSH forced command. Require original command `steward-desktop-v1`. Relay one byte stream; no session file, SQLite or model access. |
 | `src/desktop/service.mjs initialize\|serve CONFIG` | Independent foreground manager. `initialize` requires new stores; `serve` requires both existing stores. Own the journal lock, epoch, worker channel, admission and receipts. |
 | `src/desktop/worker.mjs CONFIG` | One separately supervised process under the existing exclusive file lock, inherited via `flock --no-fork`. No discovery, replacement or automatic restart. `read` projects the sealed tree without importing Pi. Execution requires a new, explicitly authorized process and exact manifest scope. |
-| `src/desktop/tools.mjs CONFIG` | Isolated tool broker. Only its private inherited pipes connect to the worker. No credential, Pi history, manager socket or network access. |
+| `src/desktop/tools.mjs CONFIG` | Isolated tool broker. Private inherited pipes to the worker and a separate receipt channel to the manager. No credential, Pi history, client socket or network access. |
 | `src/desktop/handoff.mjs seal\|verify CONFIG` | Offline operator only. No SDK. Consume private evidence, never parse the HTML as executable code. Never overwrite an original or restore a stale copy. |
 
 Entry points run under Node 24 on Linux. `peer.py` requires the system Python
@@ -104,7 +104,8 @@ not proof that an external effect succeeded.
 3. Manager config: `stream,origin,directory,witness,client,worker,gatewayUid,workerUid,exercise,
    readUntil,sendUntil`. Use separate private 0700 store directories, the two
    socket paths, distinct positive UIDs and UTC epoch milliseconds. Read window
-   at most 24 hours; start with `sendUntil:0`, `exercise:false`. Pin
+   at most 24 hours; `initialize` requires `sendUntil:0` for a sealed stream.
+   Use `exercise:false`. Pin
    `originFor(manifest, publicKey)` from the independently checked manifest
    and operator's base64 DER Ed25519 public key. Worker config: `stream,worker,
    managerUid,lock,manifest,manifestHash,publicKey,externalHash,file,scope,
@@ -112,7 +113,14 @@ not proof that an external effect succeeded.
    Recompute and check inventory hashes before starting. Authorize read-only
    parity first. The worker selects the exact leaf rather than the last entry.
 4. Only after separate approval for billing, provider, isolation and tools,
-   provide `sdk`, `profile` and a fresh `grant` (below) to a new worker.
+   start `serve` on the verified stores. For development, give the manager and
+   broker opposite ends of a new private Unix stream socket pair as descriptor
+   **3** before starting them. Only those two processes inherit this pair.
+   The manager writes an exclusive private `activation-EPOCH.json` in its
+   store directory. Independently verify this opening and the latest receipts
+   before signing. Provide `sdk`, `profile` and a fresh `grant` (below) to
+   a new worker. A missing grant, lost channel or expired window is a stop,
+   never an instruction to restart with an old authorization.
    Align its `until` with `sendUntil` (read-only: `readUntil`). The manager
    drains two seconds early: stop accepting, finish accounted work, retire
    an idle worker at its exact checkpoint, serve reads until expiry. Ambiguous
@@ -145,22 +153,31 @@ not proof that an external effect succeeded.
   module tree including internal links, modes and bytes. Verify the application
   release separately. Require immutable mounts, clean parents and environment,
   no additional module paths, plugins or dynamically discovered dependencies.
-- Pin the original checkpoint, context, workspace, manifest and verification
-  key for the lifetime of a stream. Restore by verifying the original byte
+- Pin the original checkpoint, context, workspace, manifest, permission scope,
+  policy, projected history and verification key for the lifetime of a stream.
+  The manager checks the initial ordered `{kind,body}` rows against the sealed
+  projection before disclosure. Restore by verifying the original byte
   prefix and exact append path, including when the original leaf was not the
-  last file entry. Never reuse a v1 rehearsal store for v2.
+  last file entry. Older rehearsal stores or manifests without the projection
+  and effect evidence are incompatible. Never synthesize missing receipts.
 - `grant:{observation,signature}`: independent offline authority verifies the
   writer fence, tool policy, queues, unresolved outcomes and latest receipt
-  evidence. Sign `activationBytes({stream,epoch,origin,state,scope,until},
+  evidence. Sign `activationBytes({stream,epoch,origin,state,scope,until,challenge},
   observation)` from `authority.mjs`, Ed25519, signature in standard base64.
   `state` is `{checkpoint,contextHash,workspaceHash}` from the last verified
   completion, initially `origin.initial`. `observation` includes `issued`
   (UTC ms), `receipts`, `idle:true`, `fenced:true`, zero `queued,running,
   pendingApprovals,unresolved`, `policyHash`, `noOverageConfirmed:true`,
-  `parityApproved:true`. Both processes check the signature on open, maximum
-  age five minutes, maximum lifetime one day. No signing authority in either
-  role. The verifier authenticates the statement; it cannot observe a remote
-  queue, establish independent freshness or authorize itself.
+  `parityApproved:true`. `challenge` binds a fresh random `nonce` and `receipts`
+  to the exact manager launch. `receipts` must match the independently observed
+  SHA-256 of the compact array of `{id,epoch,base,status,request,proof}` in
+  ascending ID order. Include refusals. `request` is the original base64 body
+  digest; `proof` is the SHA-256 hex of the worker proof or null for a refusal.
+  Do not copy a claimed digest from the opening into an approval. The manager,
+  worker and (for development) broker each verify the signature before use.
+  Maximum age five minutes, maximum lifetime one day. No signing key in any
+  role. A previous signature fails even after rollback of both stores; a new
+  signature cannot establish freshness without independent current evidence.
 - `policy` contains **exactly** `read,grep,find,ls,edit,write,bash`, each an
   array of approved existing relative file names. Empty means disabled, all
   empty for `model`. Only active names may be declared; ordered schemas,
@@ -178,24 +195,50 @@ not proof that an external effect succeeded.
   The independently configured broker receives `stream,epoch,manifestHash,
   publicKey,until,cwd,sdk,runtimeHash,policy`, immutable dependencies and an
   isolated checkout writable only at the approved edit/write targets. No
-  other writers. No broker for `model` or `read`. The host, not a model,
-  terminates both groups on expiry or loss.
+  other writers. No broker or receipt descriptor for `model` or `read`.
+  The host, not a model, terminates both groups on expiry or loss.
+
+### Independent file effects
+
+The broker sends the activation fingerprint to the manager over descriptor 3,
+then requests `begin` for the one durably admitted operation and its current
+workspace. For each serialized call:
+
+1. The broker sends `reserve` with the call ID digest, tool name, argument
+   digest and pre-operation workspace hash. The manager commits the reservation,
+   witness and corresponding tool activity before acknowledging. No execution
+   without the matching acknowledgement.
+2. The broker runs the scoped operation, verifies the checkout and returns
+   `record` with the call ID digest, result digest and post-operation workspace
+   hash. The result goes to Pi only after the manager commits this evidence.
+   The manager accepts no tool activity rows from the model worker.
+3. `finish` closes that operation's broker channel state. Completion also
+   requires the *worker's* independently observed, persisted call sequence,
+   arguments, results and final workspace to agree with the broker ledger.
+   A matching call count alone cannot settle a turn.
+
+The manager stores no raw tool arguments or outputs. Each broker request waits
+for an acknowledgement of that exact frame. A lone reservation means an
+unknown outcome. A recorded edit with a missing conversational completion
+is still held. Inspect the two records independently; neither permits replay.
 
 ## Recovery and removal
 
 The manager commits a single decision and any owner row before dispatch.
 Every event and completion must match the active operation. The attached
 watermark and separate receipt index advance atomically with the primary.
-V2 witnesses the original request digest, including refusals. Completion
+V2 witnesses the original request digest, including refusals, every projected
+row with its sequence and admission, and the ordered broker records. Completion
 requires the exact persisted descendant, ordered successful tool calls and
 results matching observed IDs, names, arguments, content, details and usage,
 plus matching answer and event hashes. The candidate is synced before
 acknowledgement. Each transition stores before/after state and proof hashes;
-reopen rechecks the chain, rows, requests and witnessed proof digests.
+reopen rechecks the chain, rows, requests, effects and witnessed proof digests.
 This does not make file effects and journal commits a single transaction:
 a cut in between keeps the admission open for inspection.
-Rollback of just the primary fails. This **does not** cover rollback of both
-stores, compromised manager credentials or loss of the machine. Independent
+Rollback of just the primary fails. An opening challenge prevents reusing
+an old execution grant. It **does not** detect rollback of both stores on
+its own, protect a compromised manager or recover a lost machine. Independent
 freshness, protected backups, recoverable key custody and authenticated effect
 evidence remain deployment gates. A dirty start permits inspection only.
 
@@ -231,8 +274,9 @@ The drill exports from the real SDK, seals a non-final leaf, opens a separate
 reader with no SDK, submits two turns through the desktop manager, replaces
 readers, checks all seven scoped tool names and duplicate receipts, restarts,
 forces SDK threshold compaction during another turn and opens a new worker
-on the compacted context. It withholds the final completion after persistence
-and checks the held admission without replay. A separate pipe counts simulated
+on the compacted context. It withholds the final completion after another
+file edit, then checks both the broker's recorded effect and the held admission
+without replay. A separate pipe counts simulated
 requests. This tests the desktop controller, worker protocol, adapter and
 broker; it uses a fixture fence, local pipes and no SSH, real provider,
 installed supervisor or physical crash. Do not deploy either fixture.
