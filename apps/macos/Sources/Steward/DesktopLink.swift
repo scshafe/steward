@@ -7,16 +7,20 @@ enum LinkError: Error { case configuration, locked, offline, invalid }
 
 struct Enrollment: Decodable {
     enum Purpose: String, Decodable { case rehearsal, development }
+    enum Access: String, Decodable { case read, compose }
     let purpose: Purpose
+    let access: Access?
     let host: String
     let user: String
     let port: Int
     let stream: UUID
-    static var folder: URL {
-        FileManager.default.homeDirectoryForCurrentUser
+    static func folder(for purpose: Purpose) -> URL {
+        let base = FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Application Support/Steward", isDirectory: true)
+        return purpose == .development ? base.appendingPathComponent("Development", isDirectory: true) : base
     }
     static func load(for purpose: Purpose = .development) throws -> Self? {
+        let folder = folder(for: purpose)
         let file = folder.appendingPathComponent("connection.json")
         guard FileManager.default.fileExists(atPath: file.path) else { return nil }
         for url in [folder, file, folder.appendingPathComponent("device"), folder.appendingPathComponent("known_hosts")] {
@@ -29,7 +33,7 @@ struct Enrollment: Decodable {
         }
         let data = try Data(contentsOf: file)
         let config = try JSONDecoder().decode(Self.self, from: data)
-        guard config.purpose == purpose,
+        guard config.purpose == purpose, purpose == .rehearsal || config.access != nil,
               let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               object["stream"] as? String == config.stream.uuidString,
               config.host.range(of: #"\A[A-Za-z0-9][A-Za-z0-9.-]{0,252}\z"#, options: .regularExpression) != nil,
@@ -44,16 +48,19 @@ struct Enrollment: Decodable {
 final class DesktopLink: @unchecked Sendable {
     private let queue = DispatchQueue(label: "org.steward.desktop.channel")
     private let config: Enrollment
+    private let cancellation = NSLock()
+    private var running: Process?
+    private var generation = UUID()
     private var child: Process?
     private var input: FileHandle?
     private var output: FileHandle?
 
     init(_ config: Enrollment) { self.config = config }
 
-    private func start() throws {
+    private func start(_ token: UUID) throws {
         let ssh = Process(), source = Pipe(), destination = Pipe()
         ssh.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
-        ssh.currentDirectoryURL = Enrollment.folder
+        ssh.currentDirectoryURL = Enrollment.folder(for: config.purpose)
         ssh.environment = ["PATH": "/usr/bin:/bin", "LANG": "C"]
         ssh.arguments = [
             "-F", "/dev/null", "-T", "-oBatchMode=yes", "-oIdentitiesOnly=yes", "-oIdentityAgent=none",
@@ -66,7 +73,11 @@ final class DesktopLink: @unchecked Sendable {
         ssh.standardInput = source
         ssh.standardOutput = destination
         ssh.standardError = FileHandle.nullDevice
-        try ssh.run()
+        try cancellation.withLock {
+            guard generation == token else { throw LinkError.offline }
+            try ssh.run()
+            running = ssh
+        }
         child = ssh
         input = source.fileHandleForWriting
         output = destination.fileHandleForReading
@@ -77,17 +88,28 @@ final class DesktopLink: @unchecked Sendable {
         try? input?.close()
         try? output?.close()
         if let child, child.isRunning { child.terminate() }
+        cancellation.withLock { running = nil }
         child = nil
         input = nil
         output = nil
     }
-    func disconnect() { queue.async { self.stop() } }
+    func disconnect() {
+        // A synchronous pipe read can still be waiting on the serial queue.
+        // Only terminate the captured process, never its replacement.
+        cancellation.withLock {
+            generation = UUID()
+            if let running, running.isRunning { running.terminate() }
+            queue.async { self.stop() }
+        }
+    }
 
     func exchange(_ bytes: Data, open: Bool) async throws -> Data {
-        try await withCheckedThrowingContinuation { continuation in
+        let token = cancellation.withLock { generation }
+        return try await withCheckedThrowingContinuation { continuation in
             queue.async {
                 do {
-                    if self.child == nil && open { try self.start() }
+                    guard self.cancellation.withLock({ self.generation == token }) else { throw LinkError.offline }
+                    if self.child == nil && open { try self.start(token) }
                     guard let child = self.child, child.isRunning, let input = self.input,
                           let output = self.output, bytes.count < 524288 else { throw LinkError.offline }
                     let timeout = DispatchWorkItem { if child.isRunning { child.terminate() } }
@@ -127,16 +149,17 @@ final class DesktopVault {
     private let key: SymmetricKey
     private let scope: Data
 
-    init(_ stream: UUID) throws {
+    init(_ stream: UUID, purpose: Enrollment.Purpose = .rehearsal) throws {
         let name = stream.uuidString
-        file = Enrollment.folder.appendingPathComponent(name + ".sealed")
-        scope = Data(name.utf8)
+        file = Enrollment.folder(for: purpose).appendingPathComponent(name + ".sealed")
+        let domain = purpose == .development ? "org.steward.development.bookmark.v1" : "org.steward.desktop.bookmark.v1"
+        scope = Data((purpose == .development ? domain + ":" + name : name).utf8)
         let fd = open(file.path + ".lock", O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC | O_EXLOCK | O_NONBLOCK, 0o600)
         guard fd >= 0 else { throw LinkError.locked }
         lock = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: "org.steward.desktop.bookmark.v1",
+            kSecAttrService as String: domain,
             kSecAttrAccount as String: name, kSecReturnData as String: true
         ]
         var result: CFTypeRef?

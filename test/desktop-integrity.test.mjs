@@ -11,7 +11,7 @@ import { traceHash } from '../src/desktop/effects.mjs';
 import { digest, fingerprint, measureWorkspace } from '../src/desktop/inventory.mjs';
 import { bodyHash, journal, uuid } from '../src/desktop/journal.mjs';
 import { inspectTree, restoreTree, toolTrace, verifyAdvance } from '../src/desktop/pi.mjs';
-import { fileOperations, queryFiles } from '../src/desktop/tools.mjs';
+import { approvedPaths, creatable, fileOperations, queryFiles } from '../src/desktop/tools.mjs';
 
 function directory(t) {
   const root = mkdtempSync(join(tmpdir(), 'fictional-kite-'));
@@ -63,6 +63,67 @@ test('fresh authority binds the exact stream, generation, checkpoint, policy, fe
   for (const path of ['../kite', '.git/HEAD', 'dir//data', '/kite', 'kite;false', '.env']) {
     assert.throws(() => validatePolicy('development', { ...policy, read: [path] }));
   }
+});
+
+test('recovery review does not advance the epoch; losing a refusal fails before opening either database', t => {
+  const dir = directory(t), witness = directory(t);
+  const { binding: { stream, origin } } = authority();
+  const open = options => journal(dir, stream, false, witness, origin, options);
+  const inspect = () => open({ inspect: true });
+  const first = journal(dir, stream, true, witness, origin);
+  first.bind(origin.initial.checkpoint);
+  first.close(true);
+  const files = [dir, witness].map(d => join(d, 'conversation.sqlite'));
+  const before = files.map(f => readFileSync(f));
+  const original = inspect();
+  assert.deepEqual(inspect(), original);
+  assert.deepEqual(files.map(f => readFileSync(f)), before);
+  const next = open({ expected: fingerprint(original) });
+  assert.equal(next.epoch, original.epoch + 1);
+  assert.throws(inspect);
+  next.decide(uuid(), next.epoch, 0, 'Denied sample', false);
+  next.close(true);
+  const current = inspect();
+  assert.equal(current.head, original.head);
+  assert.notEqual(current.receipts, original.receipts);
+  files.forEach((f, i) => writeFileSync(f, before[i]));
+  assert.throws(() => open({ expected: fingerprint(current) }));
+  assert.deepEqual(inspect(), original);
+  for (const file of files) {
+    const hot = file + '-journal';
+    writeFileSync(hot, 'Unsettled evidence');
+    assert.throws(inspect);
+    assert.throws(() => open({ expected: fingerprint(original) }));
+    assert.equal(readFileSync(hot, 'utf8'), 'Unsettled evidence');
+    rmSync(hot);
+  }
+});
+
+test('a signed source directory grants only direct source children and refuses racing creation', async t => {
+  const root = directory(t), folder = join(root, 'src'), target = join(folder, 'new.mjs');
+  mkdirSync(folder);
+  const { policy } = authority();
+  assert(!creatable(policy, 'src/new.mjs'));
+  policy.project = { sourceDirs: ['src'], nodeTest: true };
+  validatePolicy('development', policy);
+  assert.throws(() => validatePolicy('development', { ...policy, project: { sourceDirs: ['../src'], nodeTest: true } }));
+  for (const path of ['src/../a.js', 'src/.secret.js', 'src/more/b.js', 'src//a.js', 'src/data', 'other/a.js']) {
+    assert(!creatable(policy, path));
+  }
+  assert(creatable(policy, 'src/new.mjs'));
+  const prepare = async () => {
+    const writer = fileOperations(target, undefined, true);
+    await writer.operations.mkdir(folder);
+    await writer.operations.writeFile(target, 'export default 7;\n');
+    return () => writer.commit('write', Date.now() + 5000);
+  };
+  const win = await prepare(), lose = await prepare();
+  win();
+  assert.throws(lose);
+  assert.equal(readFileSync(target, 'utf8'), 'export default 7;\n');
+  assert(approvedPaths(root, policy, 'edit').includes('src/new.mjs'));
+  policy.read.push('src/new.mjs');
+  assert(!approvedPaths(root, policy, 'edit').includes('src/new.mjs'));
 });
 
 test('frozen checkout inventory includes modes, hidden and untracked bytes, nested files, index and packed ref', t => {

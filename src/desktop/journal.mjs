@@ -1,5 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
-import { closeSync, openSync } from 'node:fs';
+import { closeSync, lstatSync, openSync } from 'node:fs';
 import { hash, randomUUID } from 'node:crypto';
 import { claimWriter, privateStore } from '../private-store.mjs';
 import { transaction } from '../store.mjs';
@@ -20,7 +20,9 @@ export function prompt(text) {
 
 // One private journal per immutable stream. History is append-only; revoke the
 // entire stream before editing, withdrawing or replacing any historical data.
-export function journal(dir, stream, create = false, witnessDir, origin = null) {
+export function journal(dir, stream, create = false, witnessDir, origin = null, options = {}) {
+  const { inspect = false, expected } = options;
+  if (inspect || expected !== undefined) check(!create && origin && witnessDir);
   check(identifier(stream));
   if (origin !== null) {
     check(witnessDir);
@@ -31,11 +33,20 @@ export function journal(dir, stream, create = false, witnessDir, origin = null) 
   check(lock);
   let db;
   try {
+    const witness = witnessDir && privateStore(witnessDir, { create });
+    if (inspect || expected !== undefined) {
+      // Merely opening a hot SQLite database can perform recovery. Neither a
+      // verifier nor an unapproved launch may repair either half of a pair.
+      for (const file of [path, witness]) {
+        for (const suffix of ['-journal', '-wal', '-shm']) {
+          check(!lstatSync(file + suffix, { throwIfNoEntry: false }));
+        }
+      }
+    }
     if (create) closeSync(openSync(path, 'wx', 0o600));
-    db = new DatabaseSync(path);
+    db = new DatabaseSync(path, { readOnly: inspect });
     db.exec('PRAGMA synchronous=FULL; PRAGMA trusted_schema=OFF; PRAGMA foreign_keys=ON');
     if (witnessDir) {
-      const witness = privateStore(witnessDir, { create });
       check(witness !== path);
       if (create) closeSync(openSync(witness, 'wx', 0o600));
       db.prepare('ATTACH DATABASE ? AS witness').run(witness);
@@ -175,6 +186,23 @@ export function journal(dir, stream, create = false, witnessDir, origin = null) 
       check(initial.checkpoint === state.checkpoint || (!initial.checkpoint && !completed.length && (create || !initial.clean)));
     }
     const held = !initial.clean || !!pending();
+    const receipts = () => fingerprint(db.prepare(`SELECT r.id,r.epoch,r.base,r.status,q.digest AS request,p.digest AS proof
+      FROM witness.receipts r JOIN witness.requests q USING(id)
+      LEFT JOIN witness.proofs p USING(id) ORDER BY r.id`).all());
+    if (inspect || expected !== undefined) {
+      check(db.prepare('PRAGMA witness.integrity_check').get().integrity_check === 'ok');
+      const record = { stream, origin: fingerprint(origin), epoch: initial.epoch, head: head(),
+        revision: db.prepare('SELECT revision FROM stamp').get().revision, held, pending: pending() ?? null,
+        checkpoint: initial.checkpoint, state, receipts: receipts(),
+        rows: fingerprint(db.prepare('SELECT * FROM witness.events ORDER BY seq').all()),
+        effects: fingerprint(db.prepare('SELECT * FROM witness.effects ORDER BY id,idx').all()) };
+      if (expected !== undefined) check(sha(expected) && fingerprint(record) === expected);
+      if (inspect) {
+        db.close();
+        lock.close();
+        return record;
+      }
+    }
     if (!held) db.exec('UPDATE binding SET clean=0, epoch=epoch+1');
     const epoch = info().epoch;
     // A fresh challenge even if *both* stores are restored in place. An old
@@ -182,9 +210,7 @@ export function journal(dir, stream, create = false, witnessDir, origin = null) 
     // the receipt index against its own evidence before approving a new one.
     const challenge = origin && initial.checkpoint && !held ? {
       nonce: uuid(),
-      receipts: fingerprint(db.prepare(`SELECT r.id,r.epoch,r.base,r.status,q.digest AS request,p.digest AS proof
-        FROM witness.receipts r JOIN witness.requests q USING(id)
-        LEFT JOIN witness.proofs p USING(id) ORDER BY r.id`).all()),
+      receipts: receipts(),
     } : null;
     const lookup = id => db.prepare('SELECT * FROM decisions WHERE id=?').get(id);
     const add = (kind, body, op = null) => {

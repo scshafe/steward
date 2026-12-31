@@ -93,7 +93,8 @@ async function main() {
   check(cfg.witness && cfg.gatewayUid !== cfg.workerUid && typeof cfg.exercise === 'boolean');
   if (cfg.exercise) check(action === 'initialize' && cfg.readUntil - Date.now() <= 1800000);
   else check(cfg.origin);
-  store = journal(cfg.directory, cfg.stream, action === 'initialize', cfg.witness, cfg.origin);
+  store = journal(cfg.directory, cfg.stream, action === 'initialize', cfg.witness, cfg.origin,
+    { expected: cfg.expected });
   desk = controller(store, cfg);
   process.once('SIGTERM', () => shutdown(true));
   process.once('SIGINT', () => shutdown(true));

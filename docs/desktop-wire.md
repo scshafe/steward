@@ -38,9 +38,14 @@ extra keys. Revoke by disabling the key **and** closing existing channels.
 The manager only allows access during a bounded operator-approved window.
 
 Only a separately reviewed connected bundle with `StewardPreviewOnly=false`
-reads `~/Library/Application Support/Steward/connection.json` containing
+reads `~/Library/Application Support/Steward/Development/connection.json` containing
 `host`, `port`, `user`, `stream` (uppercase UUID), `purpose` (`development`
-for the connected app, `rehearsal` only for the fixed check). The private folder (0700)
+for the connected app), and `access` (`read` or `compose`). A read-only
+enrollment cannot claim or submit even if the server offers a lease. Changing
+this setting requires a fresh launch and never grants server authority. The
+rehearsal uses `purpose:rehearsal` in the parent folder and its own Keychain
+service. Never move an old credential into the development directory.
+The private folder (0700)
 also holds `device` and `known_hosts` (0600; host alias `steward-desktop`).
 The SSH child uses a fixed command, batch mode, no agent, multiplexing or
 shared configuration. The device key's custody and loss plan need separate
@@ -50,6 +55,10 @@ text, anchor, highest observed epoch and head. A missing half, locked key or
 unsupported bookmark stops access. The transcript stays in memory. Reconnect
 rebuilds it from zero and checks the stored high-water marks. Disconnect,
 sleep or a six-second response lapse withdraws history and composing rights.
+`--verify-development` makes this same client read-only for its whole lifetime.
+It opens the window, catches up, withdraws history and reconnects, comparing
+all rows without printing their contents. Only its success line is evidence.
+The check requires an idle stream. Neither a preview nor a partial page passes.
 
 One compact UTF-8 JSON value plus LF per frame, maximum 524288 bytes including
 LF. No duplicate fields, trailing material or partial EOF. One request in
@@ -178,7 +187,7 @@ not proof that an external effect succeeded.
   Maximum age five minutes, maximum lifetime one day. No signing key in any
   role. A previous signature fails even after rollback of both stores; a new
   signature cannot establish freshness without independent current evidence.
-- `policy` contains **exactly** `read,grep,find,ls,edit,write,bash`, each an
+- The baseline `policy` contains `read,grep,find,ls,edit,write,bash`, each an
   array of approved existing relative file names. Empty means disabled, all
   empty for `model`. Only active names may be declared; ordered schemas,
   prompt and context must match. No widening or silently narrowing permissions
@@ -189,6 +198,22 @@ not proof that an external effect succeeded.
   file. The broker gives the pinned Node parser the bytes on stdin. No shell,
   arbitrary execution, directory creation or general build/test permission.
   A broader incumbent configuration is **incompatible** with this release.
+- A separately approved development policy may also sign
+  `project:{sourceDirs,nodeTest}`. `sourceDirs` explicitly grants access to
+  **all** direct `.js`, `.mjs`, `.swift`, and `.md` source children with safe
+  names, present or future, of listed existing relative directories.
+  Individually listed files retain their exact narrower grants. Creation is
+  exclusive, with file and parent-directory sync. Do not grant a directory
+  containing withheld source. No nested creation. With `nodeTest:true`, the
+  sole extra command is `node --test`, via a separate inherited descriptor 4
+  from the broker to the supervisor. No raw command or arguments cross it.
+  The supervisor must check the stream, epoch, admission, call and current
+  workspace against the independently recorded reservation. Run the fixed
+  tests on an isolated read-only copy without credentials, communication
+  descriptors or network, with resource and time limits. Return a bounded
+  `{request,passed,summary}` where `request` fingerprints the exact frame;
+  a failed test is reported as a failed test, not a lost operation. Do not
+  enable this policy without that runner. It never permits a general shell.
 - The supervisor must give the model worker an empty directory at the same
   `cwd`, with only a staged candidate, instructions, isolated profile and
   required runtime. Cross-connect its stdin/stdout to the broker's stdout/stdin.
@@ -236,6 +261,20 @@ acknowledgement. Each transition stores before/after state and proof hashes;
 reopen rechecks the chain, rows, requests, effects and witnessed proof digests.
 This does not make file effects and journal commits a single transaction:
 a cut in between keeps the admission open for inspection.
+For a fenced, closed v2 pair, `journal(dir, stream, false, witness, origin,
+{inspect:true})` acquires the same exclusive lock and validates the pair
+without advancing its epoch. It returns a descriptor including the receipt,
+row and effect digests, revision, pending operation, current state and holds.
+Use a fresh quarantine for restore inspection; never open an untrusted SQLite
+file. The supervisor can require `expected` in the manager config, the
+fingerprint of this exact descriptor obtained independently. A mismatch stops
+before epoch advance or opening sockets. Never compute this expectation solely
+from the files being checked. A protected launcher must require it on every
+reopen, reserve the launch outside both rollback domains and keep that hold
+until all writers have verifiably stopped and a new backup is verified.
+The descriptor is not a backup, and a launch reservation alone does not
+protect the contents of work since the last checkpoint.
+
 Rollback of just the primary fails. An opening challenge prevents reusing
 an old execution grant. It **does not** detect rollback of both stores on
 its own, protect a compromised manager or recover a lost machine. Independent
