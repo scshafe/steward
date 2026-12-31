@@ -173,10 +173,24 @@ export function toolTrace(names) {
   };
 }
 
+// Pi 1.12 emits and saves the declaration, but its validator omits null
+// optional properties before execute(). Predict only that transformation
+// for the pinned tool schemas. Never normalize the observed/saved comparison.
+const optional = {
+  bash: ['timeout'], read: ['offset', 'limit'], ls: ['path', 'limit'], find: ['path', 'limit'],
+  grep: ['path', 'glob', 'ignoreCase', 'literal', 'context', 'limit'],
+};
+function executionHash(name, args) {
+  check(args && Object.getPrototypeOf(args) === Object.prototype);
+  const keys = optional[name];
+  if (!keys) return hash(args);
+  return hash(Object.fromEntries(Object.entries(args).filter(([key, value]) => value !== null || !keys.includes(key))));
+}
+
 const summaryHash = c => hash([c.summary, c.firstKeptEntryId, c.tokensBefore, c.usage, c.details]);
 export function verifyAdvance(before, saved, text, answer, observed = [], patches = []) {
   const added = extension(before, saved);
-  const calls = [], ids = new Set(), changes = [];
+  const calls = [], executed = [], ids = new Set(), changes = [];
   let owner = false, final = false, pending = [];
   for (const entry of added) {
     if (entry.type === 'compaction') {
@@ -203,18 +217,21 @@ export function verifyAdvance(before, saved, text, answer, observed = [], patche
         pending = declared.map(({ id, name, arguments: args }) => {
           check(!ids.has(id) && typeof id === 'string' && id && tools.includes(name));
           ids.add(id);
-          return { id, name, args: hash(args) };
+          return { id, name, args: hash(args), execution: executionHash(name, args) };
         });
       }
     } else {
       const call = pending.shift();
       check(m.role === 'toolResult' && call && m.isError === false &&
         m.toolCallId === call.id && m.toolName === call.name);
-      calls.push({ ...call, result: resultHash(m) });
+      const { execution, ...declaration } = call;
+      const result = resultHash(m);
+      calls.push({ ...declaration, result });
+      executed.push({ ...declaration, args: execution, result });
     }
   }
   check(final && hash(calls) === hash(observed) && hash(changes) === hash(patches));
-  return { toolCount: calls.length, toolHash: traceHash(calls), answerHash: digest(answer),
+  return { toolCount: calls.length, toolHash: traceHash(executed), answerHash: digest(answer),
     answerRows: [...chunks('answer', answer)].length };
 }
 

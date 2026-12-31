@@ -261,7 +261,11 @@ workspace. For each serialized call:
 3. `finish` closes that operation's broker channel state. Completion also
    requires the *worker's* independently observed, persisted call sequence,
    arguments, results and final workspace to agree with the broker ledger.
-   A matching call count alone cannot settle a turn.
+   The worker compares the exact Pi start events to the saved declarations.
+   Only for comparison with the broker, it accounts for Pi 1.12 dropping
+   explicit `null` at known optional top-level fields (such as `bash.timeout`)
+   before execution. Required, unknown and nested keys and non-null values
+   stay intact. A matching call count alone cannot settle a turn.
 
 The manager stores no raw tool arguments or outputs. Each broker request waits
 for an acknowledgement of that exact frame. A lone reservation means an
