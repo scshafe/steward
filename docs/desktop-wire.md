@@ -96,8 +96,19 @@ kinds `owner,answer,tool,notice`. Catch up to the first authenticated head
 before display. Reads follow the tail at short intervals while running.
 `progress` replaces the previous provisional text, never reasoning or raw tool
 I/O. `status` is `offline,idle,running,held`; `receipt` is null or the lookup
-plus `status:accepted|completed|rejected`. A completed conversation turn is
-not proof that an external effect succeeded.
+plus `status:accepted|completed|rejected`, or, only after the offline procedure
+below, `status:interrupted` with `end` (the final notice sequence). A completed
+conversation turn is not proof that an external effect succeeded.
+
+An interrupted receipt binds the original admission, never a new submission.
+Only a later epoch may deliver it. An updated reader pins that lookup and
+notice position even across restarts during pagination (bookmark version 2).
+It retires the lookup only after verifying the matching owner bytes, activity
+and interruption notice. It keeps the second draft and anchor and requires a
+new composing gesture. Older clients cannot read the new receipt or a partial
+verification. Update the enrolled reader first. After verification, version 1
+fields have no pending or restorable request. Downgrading and resaving can
+lose the optional local interruption indicator but not the journal notice.
 
 ## Private operator inputs and cutover
 
@@ -293,6 +304,38 @@ and no tools can close with zero answer rows. The manager verifies the empty
 text digest and a single `Model stopped without a text reply.` notice. This
 means the exchange ended; it claims neither an answer nor task success.
 Missing output, reasoning alone and lost completion still hold.
+
+### Operator-certified interruption after recorded tools
+
+If a provider attempt is unconfirmed, never infer a reply or issue the
+request again. A separately authorized offline operator can preserve a
+fully accounted tool prefix in a **fresh pair** with an `interrupted`
+disposition. There is no online transition to this status. Retain the held
+pair, its reservation, the exact Pi bytes and the failed attempt. Fence all
+writers, prove the connector and descendants have exited, independently
+restore the prior generation and verify the suffix, branch, model, context,
+ordered declarations, validated arguments, tool results and final checkout.
+An unmatched tool reservation, unexplained mutation, missing result or
+unverified context still blocks recovery. Never construct a final message.
+
+Copy the original decisions, requests, effects, events and proofs, preserving
+the admission ID, epoch, base and body. For that one interrupted admission,
+append exactly the `interrupted` notice from `journal.mjs`, with its witness,
+and store `{record,signature}` as the witnessed proof instead of a completion.
+The offline signature over `interruptionBytes` binds the stream, origin,
+workspace boundary, lookup, before/after state, full ordered effects and
+projected operation rows including the notice, tool trace, unknown request
+digest and incident commitment. The latter must bind the held descriptor,
+independent prior generation, backup, fault, exact relay inventory, offline
+verification and fence evidence. An intermediate answer remains intermediate.
+
+Reopen only with a separately verified `expected` descriptor. The challenge
+and independent observation then also include `sealed`: the fingerprint of
+the ordered `[id,{end,proof}]` entries for all interruptions, where `proof`
+is the fingerprint of the signed proof. `unresolved:0` means no outstanding
+executable work; it does not erase these permanently unknown provider outcomes.
+The interruption signature grants no execution. Require independent backup
+verification, new authority and an explicit new owner submission.
 
 For a fenced, closed v2 pair, `journal(dir, stream, false, witness, origin,
 {inspect:true})` acquires the same exclusive lock and validates the pair

@@ -13,13 +13,17 @@ public struct DesktopRow: Codable, Identifiable, Equatable {
 public final class DesktopSession {
     public enum Action: String, Codable { case read, claim, submit }
     public enum Status: String, Codable { case offline, idle, running, held }
-    public enum Outcome: String, Codable { case unknown, accepted, completed, rejected }
+    public enum Outcome: String, Codable { case unknown, accepted, completed, rejected, interrupted }
     public enum Problem: Error { case invalid, blocked, storage }
     private struct Key: Codable, Equatable {
         let id: UUID
         let epoch: Int
         let base: Int
         let digest: Data
+    }
+    private struct Interruption: Codable, Equatable {
+        let key: Key
+        let end: Int
     }
     private struct Bookmark: Codable {
         let stream: UUID
@@ -30,6 +34,10 @@ public final class DesktopSession {
         var original: String?
         var key: Key?
         var outcome: Outcome?
+        // Keep the v1 fields readable by a previous client. Once verified,
+        // there is no pending key or restorable text; the notice stays in history.
+        var interruption: Interruption?
+        var checking: Interruption?
         var anchor: Int?
     }
     private struct Query: Codable {
@@ -47,6 +55,7 @@ public final class DesktopSession {
         let base: Int
         let digest: Data
         let status: Outcome
+        var end: Int?
     }
     private struct Page: Codable {
         let v: Int
@@ -78,7 +87,7 @@ public final class DesktopSession {
     public var rows: [DesktopRow] { visible ? history : [] }
     public var draft: String { state.draft }
     public var anchor: Int? { state.anchor }
-    public var outcome: Outcome? { state.outcome }
+    public var outcome: Outcome? { state.interruption == nil ? state.outcome : .interrupted }
     public var behind: Bool { history.count < max(state.head, boundary ?? 0) }
     public var canSend: Bool {
         !readOnly && visible && !behind && status == .idle && composing && state.key == nil &&
@@ -98,10 +107,18 @@ public final class DesktopSession {
         persist = save
         if let checkpoint {
             let stored = try JSONDecoder().decode(Bookmark.self, from: checkpoint)
-            guard stored.version == 1, stored.stream == stream, stored.epoch >= 0, stored.head >= 0,
+            guard stored.version == (stored.checking == nil ? 1 : 2),
+                  stored.stream == stream, stored.epoch >= 0, stored.head >= 0,
                   (stored.key != nil) == (stored.outcome == .unknown || stored.outcome == .accepted),
-                  stored.original == nil || stored.outcome == .rejected || stored.outcome == .unknown
+                  stored.original == nil || stored.outcome == .rejected || stored.outcome == .unknown,
+                  stored.outcome != .interrupted
             else { throw Problem.invalid }
+            if let stop = stored.interruption ?? stored.checking {
+                guard (stored.interruption == nil ? stored.key == stop.key : stored.outcome == nil && stored.checking == nil),
+                      stop.key.epoch > 0, stop.key.epoch < stored.epoch,
+                      stop.key.base >= 0, stop.end > stop.key.base, stop.end - stop.key.base >= 4, stop.end <= stored.head,
+                      stop.key.digest.count == 32, snapshot == nil else { throw Problem.invalid }
+            }
             if snapshot != nil {
                 guard stored.draft.isEmpty, stored.original == nil, stored.outcome == nil,
                       stored.key == nil else { throw Problem.invalid }
@@ -163,6 +180,7 @@ public final class DesktopSession {
             next.key = Key(id: UUID(), epoch: state.epoch, base: history.count,
                            digest: replayDigest(Data(draft.utf8)))
             next.outcome = .unknown
+            next.interruption = nil
             next.original = draft
             next.draft = ""
         }
@@ -209,10 +227,44 @@ public final class DesktopSession {
                   r.base == key.base, r.digest == key.digest, r.status != .unknown, r.status == .rejected || p.head > r.base,
                   r.status != .accepted || p.status == .running || p.status == .held,
                   !(r.status == .rejected && state.outcome == .accepted) else { throw Problem.invalid }
-            next.outcome = r.status
-            if r.status != .accepted { next.key = nil }
-            if r.status != .rejected { next.original = nil }
-        } else if q.lookup != nil && state.outcome == .accepted { throw Problem.invalid }
+            if r.status == .interrupted {
+                guard q.action == .read, let end = r.end, key.epoch > 0, key.epoch < p.epoch,
+                      key.base >= 0, end > key.base, end - key.base >= 4,
+                      end > history.count, end <= p.head, !p.composing else { throw Problem.invalid }
+                let stop = Interruption(key: key, end: end)
+                guard state.checking == nil || state.checking == stop else { throw Problem.invalid }
+                // A previous release must not ignore a partial verification.
+                next.version = 2
+                next.checking = stop
+            } else {
+                guard r.end == nil, state.checking == nil else { throw Problem.invalid }
+                next.outcome = r.status
+                if r.status != .accepted { next.key = nil }
+                if r.status != .rejected { next.original = nil }
+            }
+        } else if state.checking != nil || (q.lookup != nil && state.outcome == .accepted) { throw Problem.invalid }
+        // A receipt alone must not retire the pending draft. Verify the actual
+        // owner bytes and terminal notice, even across a multipage reconnect.
+        if let stop = next.checking ?? state.interruption, history.count < stop.end, history.count + p.rows.count >= stop.end {
+            let rows = history + p.rows
+            let owner = rows[stop.key.base], notice = rows[stop.end - 1]
+            let activity = rows[(stop.key.base + 1)..<(stop.end - 1)]
+            let notices = ["Compacting context", "Context compacted", "Interrupted · inspect before continuing",
+                           "Model stopped · inspect before continuing", "Quota stop · inspect before continuing"]
+            guard owner.kind == .owner, replayDigest(Data(owner.body.utf8)) == stop.key.digest,
+                  activity.allSatisfy({ $0.kind == .tool || $0.kind == .answer ||
+                      ($0.kind == .notice && notices.contains($0.body)) }),
+                  activity.filter({ $0.kind == .tool }).count >= 2,
+                  notice.kind == .notice,
+                  notice.body == "Interrupted before a final reply. Recorded tool activity is preserved. The last model request is unconfirmed. Do not resend."
+            else { throw Problem.invalid }
+            next.key = nil
+            next.original = nil
+            next.outcome = nil
+            next.interruption = stop
+            next.version = 1
+            next.checking = nil
+        }
         next.epoch = p.epoch
         next.head = p.head
         if snapshot != nil && history.count + p.rows.count < p.head {
@@ -221,7 +273,8 @@ public final class DesktopSession {
             request = nil
             return
         }
-        if state.head != p.head || state.epoch != p.epoch || state.outcome != next.outcome { try commit(next) }
+        if state.head != p.head || state.epoch != p.epoch || state.outcome != next.outcome ||
+            state.checking != next.checking { try commit(next) }
         history.append(contentsOf: p.rows)
         if boundary == nil { boundary = p.head }
         visible = history.count >= (boundary ?? p.head)
