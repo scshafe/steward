@@ -5,11 +5,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
-import { activationBytes, boundaryBytes, projectTools, validatePolicy, verifyActivation } from '../src/desktop/authority.mjs';
+import { activationBytes, boundaryBytes, interruptionBytes, projectTools, validatePolicy, verifyActivation,
+  verifyInterruption } from '../src/desktop/authority.mjs';
 import { controller } from '../src/desktop/controller.mjs';
-import { denied, resultHash, traceHash } from '../src/desktop/effects.mjs';
+import { denied, denialHash, resultHash, summarizeEffects, traceHash } from '../src/desktop/effects.mjs';
 import { digest, fingerprint, measureWorkspace } from '../src/desktop/inventory.mjs';
-import { bodyHash, journal, uuid } from '../src/desktop/journal.mjs';
+import { bodyHash, interrupted, journal, uuid } from '../src/desktop/journal.mjs';
 import { finalText, inspectTree, restoreTree, toolTrace, verifyAdvance } from '../src/desktop/pi.mjs';
 import { approvedPaths, creatable, fileOperations, permittedRequest, queryFiles } from '../src/desktop/tools.mjs';
 
@@ -34,13 +35,16 @@ function authority() {
     queued: 0, running: 0, pendingApprovals: 0, unresolved: 0, parityApproved: true,
     noOverageConfirmed: true, policyHash: fingerprint(policy) };
   const issue = activation => {
-    const statement = { ...observation, policyHash: activation.origin.policyHash, receipts: activation.challenge.receipts };
+    const statement = { ...observation, policyHash: activation.origin.policyHash, receipts: activation.challenge.receipts,
+      ...(activation.challenge.sealed && { sealed: activation.challenge.sealed }) };
     const signature = sign(null, activationBytes(activation, statement), pair.privateKey).toString('base64');
     return { signature, observation: statement };
   };
   const boundary = (next, move) => ({ move,
     signature: sign(null, boundaryBytes(binding.stream, next, move), pair.privateKey).toString('base64') });
-  return { binding, policy, grant: issue(binding), issue, boundary };
+  const interrupt = (lookup, record) => ({ record, signature: sign(null,
+    interruptionBytes(binding.stream, origin, undefined, lookup, record), pair.privateKey).toString('base64') });
+  return { binding, policy, grant: issue(binding), issue, boundary, interrupt };
 }
 
 test('fresh authority binds the exact stream, generation, checkpoint, policy, fence and receipt evidence', () => {
@@ -313,6 +317,117 @@ test('zero answer rows require the exact no-text notice, an empty answer digest 
   assert(!resumed.decide(id, lookup.epoch, 0, text, true));
   assert.deepEqual(resumed.page(0).rows.map(r => r.kind), ['owner', 'notice']);
   resumed.close(true);
+});
+
+test('only an independently signed, complete interruption record can advance without a final answer', t => {
+  const dir = directory(t), witness = directory(t);
+  const { binding: { stream, origin }, interrupt, policy, issue } = authority();
+  const inspect = () => journal(dir, stream, false, witness, origin, { inspect: true });
+  const open = expected => journal(dir, stream, false, witness, origin, { expected });
+  const first = journal(dir, stream, true, witness, origin);
+  first.bind(origin.initial.checkpoint);
+  const id = uuid(), text = 'Fold sample', base = first.head(), epoch = first.epoch;
+  const lookup = { id, epoch, base, digest: bodyHash(text) };
+  const before = first.state, after = state(1);
+  first.close(true);
+  const old = fingerprint(inspect());
+  const entries = [
+    { action: 'reserve', name: 'edit', call: digest('edit'), args: digest('a'), before: before.workspaceHash },
+    { action: 'record', call: digest('edit'), result: digest('b'), after: after.workspaceHash },
+    { action: 'reserve', name: 'bash', call: digest('check'), args: digest('c'), before: after.workspaceHash },
+    { action: 'record', call: digest('check'), result: denialHash, after: after.workspaceHash },
+  ];
+  const rows = [{ kind: 'owner', body: text }, { kind: 'answer', body: 'Working on it.' },
+    { kind: 'notice', body: 'Compacting context' }, { kind: 'notice', body: 'Context compacted' },
+    ...['edit · started', 'edit · finished', 'bash · started', 'bash · declined · no action']
+      .map(body => ({ kind: 'tool', body })), interrupted].map((r, i) => ({ seq: i + 1, ...r }));
+  const record = { before, after, incident: digest('held generation'), unknownRequest: digest('unanswered'),
+    toolCount: 2, toolHash: summarizeEffects(entries, before.workspaceHash).toolHash,
+    effectsHash: fingerprint(entries), rowsHash: fingerprint(rows), end: rows.length };
+  const proof = interrupt(lookup, record);
+  const verify = (key, p) => verifyInterruption(stream, origin, undefined, key, p);
+  verify(lookup, proof);
+  for (const patch of [{ id: uuid() }, { epoch: 2 }, { digest: bodyHash('Other') }]) {
+    assert.throws(() => verify({ ...lookup, ...patch }, proof));
+  }
+  for (const patch of [{ incident: digest('other') }, { unknownRequest: digest('other') }, { after: state(2) }]) {
+    assert.throws(() => verify(lookup, { ...proof, record: { ...record, ...patch } }));
+  }
+  assert.throws(() => verifyInterruption(uuid(), origin, undefined, lookup, proof));
+  assert.throws(() => verify(lookup, authority().interrupt(lookup, record)));
+  // Construct a fictional offline successor directly. There is no live
+  // operator endpoint or accepted -> interrupted update.
+  const dbFile = join(dir, 'conversation.sqlite');
+  function edit(fn) {
+    const db = new DatabaseSync(dbFile);
+    try {
+      db.prepare('ATTACH DATABASE ? AS witness').run(join(witness, 'conversation.sqlite'));
+      fn(db);
+    } finally { db.close(); }
+  }
+  function storeProof(db, p) {
+    db.prepare('INSERT OR REPLACE INTO main.proofs VALUES(?,?)').run(id, JSON.stringify(p));
+    db.prepare('INSERT OR REPLACE INTO witness.proofs VALUES(?,?)').run(id, fingerprint(p));
+  }
+  edit(db => {
+    db.prepare('INSERT INTO decisions VALUES(?,?,?,?,?)').run(id, epoch, base, text, 'interrupted');
+    db.prepare('INSERT INTO witness.receipts VALUES(?,?,?,?)').run(id, epoch, base, 'interrupted');
+    db.prepare('INSERT INTO witness.requests VALUES(?,?)').run(id, lookup.digest);
+    for (const { seq, kind, body } of rows) {
+      db.prepare('INSERT INTO rows VALUES(?,?,?,?)').run(seq, kind, body, id);
+      db.prepare('INSERT INTO witness.events VALUES(?,?)').run(seq, fingerprint([seq, kind, body, id]));
+    }
+    for (const [i, entry] of entries.entries()) {
+      db.prepare('INSERT INTO main.effects VALUES(?,?,?)').run(id, i, JSON.stringify(entry));
+      db.prepare('INSERT INTO witness.effects VALUES(?,?,?)').run(id, i, fingerprint(entry));
+    }
+    db.prepare('UPDATE binding SET checkpoint=?').run(after.checkpoint);
+    storeProof(db, proof);
+  });
+  const recovered = inspect();
+  assert.deepEqual(recovered.state, after);
+  assert.throws(() => open(old));
+  assert.throws(() => open(undefined));
+  for (const patch of [{ rowsHash: digest('different') }, { effectsHash: digest('different') },
+    { toolCount: 1 }, { after: { ...after, workspaceHash: before.workspaceHash } }]) {
+    edit(db => storeProof(db, interrupt(lookup, { ...record, ...patch })));
+    assert.throws(inspect);
+  }
+  edit(db => {
+    storeProof(db, proof);
+    for (const table of ['main.effects', 'witness.effects']) db.exec(`DELETE FROM ${table} WHERE idx=3`);
+  });
+  assert.throws(inspect);
+  edit(db => {
+    db.prepare('INSERT INTO main.effects VALUES(?,?,?)').run(id, 3, JSON.stringify(entries[3]));
+    db.prepare('INSERT INTO witness.effects VALUES(?,?,?)').run(id, 3, fingerprint(entries[3]));
+  });
+  const next = open(fingerprint(recovered));
+  assert.deepEqual(next.page(0, lookup).receipt, { ...lookup, status: 'interrupted', end: rows.length });
+  assert.equal(next.pending(), undefined);
+  assert(!next.decide(id, epoch, base, text, true));
+  const desk = controller(next, { readUntil: 800000, sendUntil: 800000 }, () => 2000);
+  const binding = desk.activation, grant = issue(binding);
+  assert(binding.challenge.sealed);
+  verifyActivation(binding, grant, policy, 2000);
+  const { sealed, ...unaware } = grant.observation;
+  assert.throws(() => activationBytes(binding, unaware));
+  assert.throws(() => activationBytes(binding, { ...grant.observation, sealed: digest('other') }));
+  assert.throws(() => verifyActivation(binding, { ...grant, signature: proof.signature }, policy, 2000));
+  const later = uuid(), row = { kind: 'answer', body: 'A new exchange' };
+  assert(next.decide(later, next.epoch, rows.length, 'A new question', true));
+  next.event(later, row.kind, row.body);
+  assert.throws(() => next.finish(later, after.checkpoint, proof));
+  const end = { ...state(2), workspaceHash: after.workspaceHash };
+  next.finish(later, end.checkpoint, { before: after, after: end, answerRows: 1, answerHash: digest(row.body),
+    rowsHash: fingerprint([row]), toolCount: 0, toolHash: fingerprint([]) });
+  next.close(true);
+  const last = inspect();
+  assert.deepEqual(last.state, end);
+  const reopened = open(fingerprint(last));
+  assert.equal(reopened.challenge.sealed, sealed);
+  assert.equal(reopened.page(0, lookup).receipt.status, 'interrupted');
+  reopened.close(true);
 });
 
 test('Pi keeps the exact declaration but proves the executed arguments after optional null removal', () => {

@@ -4,13 +4,15 @@ import { hash, randomUUID } from 'node:crypto';
 import { claimWriter, privateStore } from '../private-store.mjs';
 import { transaction } from '../store.mjs';
 import { check, exact, identifier, position } from './checks.mjs';
-import { validateOrigin, validateState, verifyBoundary } from './authority.mjs';
+import { validateOrigin, validateState, verifyBoundary, verifyInterruption } from './authority.mjs';
 import { digest, fingerprint, sha } from './inventory.mjs';
 import { denialHash, summarizeEffects } from './effects.mjs';
 export { check, exact, identifier, position } from './checks.mjs';
 
 export const frameLimit = 524288;
 export const noReply = Object.freeze({ kind: 'notice', body: 'Model stopped without a text reply.' });
+export const interrupted = Object.freeze({ kind: 'notice',
+  body: 'Interrupted before a final reply. Recorded tool activity is preserved. The last model request is unconfirmed. Do not resend.' });
 export const uuid = () => randomUUID().toUpperCase();
 export const bodyHash = text => hash('sha256', text, 'base64');
 export const supportedText = text => !text.trimStart().startsWith('/');
@@ -65,7 +67,7 @@ export function journal(dir, stream, create = false, witnessDir, origin = null, 
       db.exec(`CREATE TABLE binding(id INTEGER PRIMARY KEY CHECK(id=1), stream TEXT NOT NULL,
         epoch INTEGER NOT NULL, clean INTEGER NOT NULL, checkpoint TEXT) STRICT;
         CREATE TABLE decisions(id TEXT PRIMARY KEY, epoch INTEGER NOT NULL, base INTEGER NOT NULL,
-          body TEXT NOT NULL, status TEXT NOT NULL CHECK(status IN ('accepted','completed','rejected'))) STRICT;
+          body TEXT NOT NULL, status TEXT NOT NULL CHECK(status IN ('accepted','completed','rejected','interrupted'))) STRICT;
         CREATE UNIQUE INDEX one_busy ON decisions(status) WHERE status='accepted';
         CREATE TABLE rows(seq INTEGER PRIMARY KEY, kind TEXT NOT NULL, body TEXT NOT NULL, op TEXT REFERENCES decisions(id)) STRICT;
         CREATE TRIGGER stable BEFORE UPDATE ON decisions WHEN NOT (old.status='accepted' AND new.status='completed'
@@ -131,6 +133,7 @@ export function journal(dir, stream, create = false, witnessDir, origin = null, 
       (d.status='completed' AND NOT EXISTS(SELECT 1 FROM rows WHERE op=d.id AND
         (kind='answer' OR (kind='notice' AND body=?))))`).get(origin ? noReply.body : null));
     let state = origin?.initial;
+    const interruptions = new Map();
     function verifySeed() {
       const rows = db.prepare('SELECT seq,kind,body FROM rows WHERE op IS NULL ORDER BY seq').all();
       check(rows.every(({ seq }, i) => seq === i + 1) &&
@@ -165,6 +168,29 @@ export function journal(dir, stream, create = false, witnessDir, origin = null, 
           digest(answers.slice(-proof.answerRows).map(r => r.body).join('')) === proof.answerHash);
       }
     }
+    // Only a fresh offline pair can contain this disposition. The live
+    // transition trigger still admits only accepted -> completed.
+    function validateInterrupted({ id, epoch, base, body }, proof) {
+      check((inspect || expected !== undefined) && epoch <= initial.epoch);
+      verifyInterruption(stream, origin, boundary, { id, epoch, base, digest: bodyHash(body) }, proof);
+      const p = proof.record, entries = effects(id);
+      const audit = summarizeEffects(entries, state.workspaceHash);
+      check(fingerprint(p.before) === fingerprint(state) && !audit.pending && audit.toolCount === p.toolCount &&
+        audit.toolHash === p.toolHash && audit.workspaceHash === p.after.workspaceHash && fingerprint(entries) === p.effectsHash);
+      const rows = db.prepare('SELECT seq,kind,body FROM rows WHERE op=? ORDER BY seq').all(id);
+      check(fingerprint(rows) === p.rowsHash && rows.length === p.end - base &&
+        rows.every((r, i) => r.seq === base + i + 1) && rows[0].kind === 'owner' && rows[0].body === body &&
+        rows.at(-1).kind === 'notice' && rows.at(-1).body === interrupted.body &&
+        rows.slice(1, -1).every(r => r.kind === 'tool' || r.kind === 'answer' ||
+          (r.kind === 'notice' && ['Compacting context', 'Context compacted', 'Interrupted · inspect before continuing',
+            'Model stopped · inspect before continuing', 'Quota stop · inspect before continuing'].includes(r.body))) &&
+        rows.filter(r => r.kind === 'tool').length === entries.length);
+      check(!db.prepare(`SELECT 1 FROM decisions WHERE status<>'rejected' AND id<>? AND
+        ((base>=? AND epoch<=?) OR (base<? AND epoch>?))`).get(id, base, epoch, base, epoch));
+      interruptions.set(id, { end: p.end, proof: fingerprint(proof) });
+      return p.after;
+    }
+    if (!origin) check(!db.prepare("SELECT 1 FROM decisions WHERE status='interrupted'").get());
     if (origin) {
       check(db.prepare('SELECT hash FROM witness.origin').get()?.hash === originHash);
       check(db.prepare('SELECT count(*) n FROM witness.events').get().n === head());
@@ -182,17 +208,23 @@ export function journal(dir, stream, create = false, witnessDir, origin = null, 
       for (const row of db.prepare('SELECT body,digest FROM decisions LEFT JOIN witness.requests USING(id)').iterate()) {
         check(bodyHash(row.body) === row.digest);
       }
-      const completed = db.prepare("SELECT id,epoch FROM decisions WHERE status='completed' ORDER BY base").all();
+      const terminal = db.prepare(`SELECT id,epoch,base,body,status FROM decisions
+        WHERE status IN ('completed','interrupted') ORDER BY base`).all();
       for (const schema of ['main', 'witness']) {
-        check(db.prepare(`SELECT count(*) AS n FROM ${schema}.proofs`).get().n === completed.length);
+        check(db.prepare(`SELECT count(*) AS n FROM ${schema}.proofs`).get().n === terminal.length);
       }
       let crossed = false;
-      for (const { id, epoch } of completed) {
+      for (const decision of terminal) {
+        const { id, epoch } = decision;
         if (boundary) check(crossed === (epoch > boundary.move.epoch));
         const { proof, digest: proofHash } = db.prepare(`SELECT proof,digest FROM main.proofs
           JOIN witness.proofs USING(id) WHERE id=?`).get(id);
         check(digest(proof) === proofHash);
         const record = JSON.parse(proof);
+        if (decision.status === 'interrupted') {
+          state = validateInterrupted(decision, record);
+          continue;
+        }
         validateTurn(id, record.after.checkpoint, record);
         state = record.after;
         if (boundary && id === boundary.move.after) {
@@ -205,7 +237,7 @@ export function journal(dir, stream, create = false, witnessDir, origin = null, 
       if (boundary) check(crossed && initial.epoch >= boundary.move.epoch &&
         !db.prepare("SELECT 1 FROM decisions WHERE status='accepted' AND epoch<=?").get(boundary.move.epoch));
       if (pending()) summarizeEffects(effects(pending()), state.workspaceHash);
-      check(initial.checkpoint === state.checkpoint || (!initial.checkpoint && !completed.length && (create || !initial.clean)));
+      check(initial.checkpoint === state.checkpoint || (!initial.checkpoint && !terminal.length && (create || !initial.clean)));
     }
     const held = !initial.clean || !!pending();
     const receipts = () => fingerprint(db.prepare(`SELECT r.id,r.epoch,r.base,r.status,q.digest AS request,p.digest AS proof
@@ -233,6 +265,7 @@ export function journal(dir, stream, create = false, witnessDir, origin = null, 
     const challenge = origin && initial.checkpoint && !held ? {
       nonce: uuid(),
       receipts: receipts(),
+      ...(interruptions.size ? { sealed: fingerprint([...interruptions]) } : {}),
     } : null;
     const lookup = id => db.prepare('SELECT * FROM decisions WHERE id=?').get(id);
     const add = (kind, body, op = null) => {
@@ -318,6 +351,7 @@ export function journal(dir, stream, create = false, witnessDir, origin = null, 
           if (old) {
             check(old.epoch === key.epoch && old.base === key.base && key.digest === bodyHash(old.body));
             receipt = { ...key, status: old.status };
+            if (old.status === 'interrupted') receipt.end = interruptions.get(key.id).end;
           }
         }
         const rows = [];

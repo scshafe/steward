@@ -176,7 +176,8 @@ struct DevelopmentWindow: View {
                     Label(connection.message, systemImage: session.visible ? "lock.fill" : "wifi.slash")
                     Spacer()
                     if let outcome = session.outcome {
-                        Text(outcome == .unknown ? "Uncertain · do not resend" : outcome.rawValue.capitalized)
+                        Text(outcome == .unknown ? "Uncertain · do not resend" :
+                             outcome == .interrupted ? "Interrupted · do not resend" : outcome.rawValue.capitalized)
                     }
                     if session.mayClaim {
                         let id = connection.generation

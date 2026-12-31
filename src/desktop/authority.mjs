@@ -70,19 +70,23 @@ export function idle(external) {
 export function activationBytes({ stream, epoch, origin, state, scope, until, challenge }, observation) {
   validateOrigin(origin);
   validateState(state);
-  exact(challenge, ['nonce', 'receipts']);
+  const extra = Object.hasOwn(challenge, 'sealed') ? ['sealed'] : [];
+  exact(challenge, ['nonce', 'receipts', ...extra]);
   check(identifier(stream) && position(epoch) && epoch > 0 && position(until) &&
     scope === origin.scope && identifier(challenge.nonce));
   exact(observation, ['issued', 'receipts', 'idle', 'fenced', 'queued', 'running', 'pendingApprovals',
-    'unresolved', 'policyHash', 'noOverageConfirmed', 'parityApproved']);
+    'unresolved', 'policyHash', 'noOverageConfirmed', 'parityApproved', ...extra]);
   idle(observation);
+  // Sealed provider outcomes remain unknown. They have no executable work,
+  // but every subsequent signer must independently acknowledge their index.
+  if (extra.length) check(scope === 'development' && sha(challenge.sealed) && observation.sealed === challenge.sealed);
   check(position(observation.issued) && observation.policyHash === origin.policyHash &&
     observation.receipts === challenge.receipts &&
     observation.noOverageConfirmed === true && observation.parityApproved === true);
   return Buffer.from(JSON.stringify(['desktop-activation-v2', stream, epoch, fingerprint(origin), challenge.nonce,
     state.checkpoint, state.contextHash, state.workspaceHash, scope, until,
     observation.issued, observation.receipts, observation.policyHash, 'idle-fenced-no-outstanding',
-    'parity-approved', 'subscription-only']));
+    'parity-approved', 'subscription-only', ...(extra.length ? ['sealed-unknown', challenge.sealed] : [])]));
 }
 
 export function verifyGrant(binding, grant, now = Date.now()) {
@@ -115,4 +119,29 @@ export function boundaryBytes(stream, origin, move) {
 export function verifyBoundary(stream, origin, boundary) {
   exact(boundary, ['move', 'signature']);
   check(verify(null, boundaryBytes(stream, origin, boundary.move), key(origin.publicKey), decode(boundary.signature)));
+}
+
+// A separate offline authority certifies a fenced interruption. This is
+// neither a worker completion nor an activation, even with the same key.
+export function interruptionBytes(stream, origin, boundary, lookup, record) {
+  validateOrigin(origin);
+  if (boundary !== undefined) verifyBoundary(stream, origin, boundary);
+  exact(lookup, ['id', 'epoch', 'base', 'digest']);
+  check(identifier(stream) && origin.scope === 'development' && identifier(lookup.id) &&
+    position(lookup.epoch) && lookup.epoch > (boundary?.move.epoch ?? 0) && position(lookup.base) &&
+    decode(lookup.digest).length === 32);
+  exact(record, ['before', 'after', 'incident', 'unknownRequest', 'toolCount', 'toolHash', 'effectsHash', 'rowsHash', 'end']);
+  validateState(record.before);
+  validateState(record.after);
+  check(record.before.checkpoint !== record.after.checkpoint && sha(record.incident) && sha(record.unknownRequest) &&
+    position(record.toolCount) && record.toolCount > 0 && sha(record.toolHash) && sha(record.effectsHash) &&
+    sha(record.rowsHash) && position(record.end) && record.end >= lookup.base + 2 + 2 * record.toolCount);
+  return Buffer.from(JSON.stringify(['desktop-interrupted-v1', stream, fingerprint(origin), boundary ? fingerprint(boundary) : null,
+    lookup.id, lookup.epoch, lookup.base, lookup.digest, fingerprint(record)]));
+}
+
+export function verifyInterruption(stream, origin, boundary, lookup, proof) {
+  exact(proof, ['record', 'signature']);
+  check(verify(null, interruptionBytes(stream, origin, boundary, lookup, proof.record),
+    key(origin.publicKey), decode(proof.signature)));
 }
