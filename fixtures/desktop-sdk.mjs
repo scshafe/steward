@@ -153,7 +153,8 @@ async function exercise() {
         ['Old kite count', 'Current kite count', 'Context compacted', 'Check our starting count.', 'One kite.']);
     }
     for (const lookup of requests) assert.equal(client.request(request('read', { lookup })).receipt.status, 'completed');
-    const turns = { read: [], first: ['Count two.', 'Count three.'], resume: ['Check again.' + ' kite'.repeat(5600)],
+    const turns = { read: [], first: ['Count two.', 'Count three.', 'No reply needed.'],
+      resume: ['Check again.' + ' kite'.repeat(5600)],
       cut: ['Last sample.'] }[phase];
     for (const text of turns) {
       assert(client.request(request('claim')).composing);
@@ -182,7 +183,7 @@ async function exercise() {
       await broker.observer;
     }
     await worker.observer;
-    const count = { read: 0, first: 9, resume: 3, cut: 2 }[phase];
+    const count = { read: 0, first: 10, resume: 3, cut: 2 }[phase];
     assert.deepEqual(worker.audit, Array.from({ length: count }, (_, i) => ({ inference: i + 1 })));
     assert.equal(read('project/kites.mjs'), readOnly ? '// one\n' : phase === 'cut' ?
       '// four\nthrow new Error();\n' : '// three\nthrow new Error();\n');
@@ -203,6 +204,7 @@ async function exercise() {
     ['One kite.', 'Two kites.', 'Three kites.', 'Still three.', 'Unacknowledged.']);
   assert.equal(rows.filter(r => r.kind === 'tool' && r.body.endsWith('finished')).length, 9);
   assert.equal(rows.filter(r => r.kind === 'notice' && r.body === 'Context compacted').length, 2);
+  assert.equal(rows.filter(r => r.kind === 'notice' && r.body === 'Model stopped without a text reply.').length, 1);
   assert(!JSON.stringify(rows).includes('Inactive kite fork'));
   assert.notEqual(inspection.state.checkpoint.split(':')[0], digest(read('worker/candidate.jsonl')));
   inspection.close(true);

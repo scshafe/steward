@@ -94,7 +94,7 @@ async function main() {
   if (cfg.exercise) check(action === 'initialize' && cfg.readUntil - Date.now() <= 1800000);
   else check(cfg.origin);
   store = journal(cfg.directory, cfg.stream, action === 'initialize', cfg.witness, cfg.origin,
-    { expected: cfg.expected });
+    { expected: cfg.expected, boundary: cfg.boundary });
   desk = controller(store, cfg);
   process.once('SIGTERM', () => shutdown(true));
   process.once('SIGINT', () => shutdown(true));

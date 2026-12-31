@@ -152,7 +152,7 @@ not proof that an external effect succeeded.
    isolation **outside** Pi before granting development scope.
    Check a fresh disposable turn first. Require exact loaded prompt, context,
    tool schemas, model and effort, then a persisted descendant and matching
-   answer before completion. Errors, quota, retries or lost workers hold.
+   final response before completion. Errors, quota, retries or lost workers hold.
 5. Run the manager and worker in separate supervised control groups with
    `Restart=no`, `KillMode=control-group`, `NoNewPrivileges=yes`, read-only
    release, private scratch, explicit writable paths and denied network by
@@ -286,6 +286,14 @@ acknowledgement. Each transition stores before/after state and proof hashes;
 reopen rechecks the chain, rows, requests, effects and witnessed proof digests.
 This does not make file effects and journal commits a single transaction:
 a cut in between keeps the admission open for inspection.
+
+A simple user/assistant exchange can end in an explicit empty text block.
+Only a matching, settled `stop` with that persisted block, no other activity
+and no tools can close with zero answer rows. The manager verifies the empty
+text digest and a single `Model stopped without a text reply.` notice. This
+means the exchange ended; it claims neither an answer nor task success.
+Missing output, reasoning alone and lost completion still hold.
+
 For a fenced, closed v2 pair, `journal(dir, stream, false, witness, origin,
 {inspect:true})` acquires the same exclusive lock and validates the pair
 without advancing its epoch. It returns a descriptor including the receipt,
@@ -299,6 +307,17 @@ reopen, reserve the launch outside both rollback domains and keep that hold
 until all writers have verifiably stopped and a new backup is verified.
 The descriptor is not a backup, and a launch reservation alone does not
 protect the contents of work since the last checkpoint.
+
+A supervisor can also inspect a **new, offline copy** with a signed `boundary`
+in the journal options. Its witness must pin the new `{origin,boundary}` pair.
+The signature binds the stream, prior origin digest, last old epoch, exact
+completed operation and proof, new workspace digest and new origin (including
+the policy). The original history seed and initial workspace stay in the
+origin. Replay checks all old effects against the old checkout, changes only
+the workspace digest after the identified proof, then checks later epochs
+against the new checkout. The supervisor must independently verify the old
+pair, both inventories, the authorization and the exported successor before
+signing or admitting a writer. No live migration or client action is provided.
 
 Rollback of just the primary fails. An opening challenge prevents reusing
 an old execution grant. It **does not** detect rollback of both stores on
@@ -335,7 +354,7 @@ project tree are mounted in the model worker. The broker has no profile or
 session mount. Its only writable project file is the fictional sample.
 
 The drill exports from the real SDK, seals a non-final leaf, opens a separate
-reader with no SDK, submits two turns through the desktop manager, replaces
+reader with no SDK, submits three turns (including a silent stop), replaces
 readers, checks all seven scoped tool names and duplicate receipts, restarts,
 forces SDK threshold compaction during another turn and opens a new worker
 on the compacted context. It withholds the final completion after another

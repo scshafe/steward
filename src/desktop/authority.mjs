@@ -98,3 +98,21 @@ export function verifyActivation(binding, grant, policy, now = Date.now()) {
   check(fingerprint(policy) === binding.origin.policyHash);
   verifyGrant(binding, grant, now);
 }
+
+// Offline authority only. A change of checkout is not a tool result. Pin the
+// last proof on the former checkout and the entire new launch origin, which
+// includes the approved policy and the original, unchanged history seed.
+export function boundaryBytes(stream, origin, move) {
+  validateOrigin(origin);
+  exact(move, ['previous', 'epoch', 'after', 'proof', 'workspaceHash']);
+  check(identifier(stream) && origin.scope === 'development' && sha(move.previous) &&
+    move.previous !== fingerprint(origin) && position(move.epoch) && move.epoch > 0 &&
+    identifier(move.after) && sha(move.proof) && sha(move.workspaceHash));
+  return Buffer.from(JSON.stringify(['desktop-workspace-v1', stream, fingerprint(origin),
+    move.previous, move.epoch, move.after, move.proof, move.workspaceHash]));
+}
+
+export function verifyBoundary(stream, origin, boundary) {
+  exact(boundary, ['move', 'signature']);
+  check(verify(null, boundaryBytes(stream, origin, boundary.move), key(origin.publicKey), decode(boundary.signature)));
+}
