@@ -3,6 +3,63 @@ import Foundation
 @testable import StewardCore
 
 final class DesktopSessionTests: XCTestCase {
+    func testReadEnrollmentNeverUpgradesDuringCatchupOrReconnect() throws {
+        let stream = UUID()
+        var bookmark: Data?
+        func reader() throws -> DesktopSession {
+            try DesktopSession(stream: stream, checkpoint: bookmark, readOnly: true) { bookmark = $0 }
+        }
+        var client = try reader()
+        for epoch in 1...2 {
+            for page in 0..<6 {
+                let request = try XCTUnwrap(JSONSerialization.jsonObject(with: client.begin(.read)) as? [String:Any])
+                let rows: [[String:Any]] = (1...96).map { ["seq":page * 96 + $0, "kind":"answer", "body":"Fiction"] }
+                let response: [String:Any] = ["v":1, "stream":stream.uuidString, "request":try XCTUnwrap(request["request"]),
+                    "epoch":epoch, "head":576, "status":page == 5 ? "idle" : "offline",
+                    "rows":rows, "composing":false, "mayClaim":page == 5, "progress":""]
+                try client.receive(JSONSerialization.data(withJSONObject: response))
+                XCTAssertEqual(client.rows.count, page == 5 ? 576 : 0)
+                XCTAssertFalse(client.mayClaim)
+                XCTAssertThrowsError(try client.begin(.claim))
+                XCTAssertThrowsError(try client.begin(.submit))
+            }
+            client.disconnect()
+            client = try reader()
+        }
+    }
+
+    func testRejectedDraftSurvivesANewerDraftAndRelaunch() throws {
+        let preview = DesktopSession.Preview()
+        var disk: Data?
+        func open() throws -> DesktopSession {
+            try DesktopSession(stream: preview.stream, checkpoint: disk) { disk = $0 }
+        }
+        var client = try open()
+        func drive(_ action: DesktopSession.Action) throws { try client.receive(preview.exchange(client.begin(action))) }
+        try drive(.read)
+        try drive(.claim)
+        try client.edit("A")
+        let query = try XCTUnwrap(JSONSerialization.jsonObject(with: client.begin(.submit)) as? [String:Any])
+        var receipt = try XCTUnwrap(query["lookup"] as? [String:Any])
+        receipt["status"] = "rejected"
+        try client.edit("B")
+        let reply: [String:Any] = ["v":1, "stream":preview.stream.uuidString, "request":try XCTUnwrap(query["request"]),
+            "epoch":1, "head":client.rows.count, "rows":[], "receipt":receipt, "status":"idle",
+            "composing":true, "mayClaim":false, "progress":""]
+        try client.receive(JSONSerialization.data(withJSONObject: reply))
+        XCTAssertThrowsError(try client.begin(.submit))
+        preview.disconnect()
+        client = try open()
+        try drive(.read)
+        try drive(.claim)
+        XCTAssertEqual(client.draft, "B")
+        XCTAssertFalse(client.canSend)
+        try client.edit("")
+        try client.recover()
+        XCTAssertEqual(client.draft, "A")
+        XCTAssertTrue(client.canSend)
+    }
+
     func testDisconnectedPreviewUsesTheRealClientStateMachine() throws {
         let preview = DesktopSession.Preview()
         let client = try DesktopSession(stream: preview.stream, checkpoint: nil) { _ in }

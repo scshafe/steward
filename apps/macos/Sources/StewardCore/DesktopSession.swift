@@ -63,6 +63,7 @@ public final class DesktopSession {
     }
 
     private var state: Bookmark
+    public let readOnly: Bool
     private let persist: (Data) throws -> Void
     private var request: Query?
     private var history: [DesktopRow] = []
@@ -78,14 +79,17 @@ public final class DesktopSession {
     public var outcome: Outcome? { state.outcome }
     public var behind: Bool { history.count < state.head }
     public var canSend: Bool {
-        visible && !behind && status == .idle && composing && state.key == nil &&
-        Submission.permits(draft) && !draft.contains("\0")
+        !readOnly && visible && !behind && status == .idle && composing && state.key == nil &&
+        state.original == nil && Submission.permits(draft) && !draft.contains("\0") &&
+        !draft.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("/")
     }
+    public var hasRejectedDraft: Bool { visible && state.outcome == .rejected && state.original != nil }
     public var canRestore: Bool {
-        visible && draft.isEmpty && state.outcome == .rejected && state.original != nil
+        hasRejectedDraft && draft.isEmpty
     }
 
-    public init(stream: UUID, checkpoint: Data?, save: @escaping (Data) throws -> Void) throws {
+    public init(stream: UUID, checkpoint: Data?, readOnly: Bool = false, save: @escaping (Data) throws -> Void) throws {
+        self.readOnly = readOnly
         persist = save
         if let checkpoint {
             let stored = try JSONDecoder().decode(Bookmark.self, from: checkpoint)
@@ -138,7 +142,7 @@ public final class DesktopSession {
     }
 
     public func begin(_ action: Action) throws -> Data {
-        guard request == nil else { throw Problem.blocked }
+        guard request == nil, !readOnly || action == .read else { throw Problem.blocked }
         var next = state
         if action == .claim {
             guard mayClaim && visible && !behind else { throw Problem.blocked }
@@ -194,7 +198,7 @@ public final class DesktopSession {
         status = p.status
         progress = visible ? p.progress : ""
         composing = p.composing
-        mayClaim = p.mayClaim
+        mayClaim = !readOnly && p.mayClaim
         request = nil
     }
 

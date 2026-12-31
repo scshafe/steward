@@ -31,15 +31,27 @@ export function validateOrigin(origin) {
 
 export const projectTools = ['read', 'grep', 'find', 'ls', 'edit', 'write', 'bash'];
 
+const relative = path => typeof path === 'string' && path.length <= 512 &&
+  path.split('/').every(s => /^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$/.test(s));
+
 export function validatePolicy(scope, policy) {
-  exact(policy, projectTools);
+  const expanded = Object.hasOwn(policy, 'project');
+  exact(policy, expanded ? [...projectTools, 'project'] : projectTools);
+  if (expanded) {
+    const project = policy.project;
+    exact(project, ['sourceDirs', 'nodeTest']);
+    check(scope === 'development' && typeof project.nodeTest === 'boolean' &&
+      Array.isArray(project.sourceDirs) && project.sourceDirs.every(relative) &&
+      new Set(project.sourceDirs).size === project.sourceDirs.length);
+    if (project.sourceDirs.length) check(policy.write.length && policy.read.length && policy.edit.length);
+    if (project.nodeTest) check(policy.bash.length);
+  }
   const names = [];
   for (const name of projectTools) {
     const paths = policy[name];
     check(Array.isArray(paths) && new Set(paths).size === paths.length);
     for (const path of paths) {
-      check(typeof path === 'string' && path.length <= 512 &&
-        path.split('/').every(s => /^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$/.test(s)));
+      check(relative(path));
       if (name === 'bash') check(path.endsWith('.mjs'));
     }
     if (paths.length) names.push(name);

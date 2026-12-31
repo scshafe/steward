@@ -15,6 +15,8 @@ final class DevelopmentConnection: ObservableObject {
     private var flight: UUID?
     private var stopped = false
     private var active = true
+    private var connected = false
+    static let verifying = CommandLine.arguments.contains("--verify-development")
 
     func run() async {
         do {
@@ -29,8 +31,9 @@ final class DevelopmentConnection: ObservableObject {
                 preview = example
                 session = try DesktopSession(stream: example.stream, checkpoint: nil) { _ in }
             } else if let config = try Enrollment.load(for: purpose) {
-                let vault = try DesktopVault(config.stream)
-                session = try DesktopSession(stream: config.stream, checkpoint: vault.load(), save: vault.save)
+                let vault = try DesktopVault(config.stream, purpose: purpose)
+                session = try DesktopSession(stream: config.stream, checkpoint: vault.load(),
+                                             readOnly: Self.verifying || config.access != .compose, save: vault.save)
                 link = DesktopLink(config)
             } else {
                 message = "This Mac hasn’t been connected yet."
@@ -45,7 +48,8 @@ final class DevelopmentConnection: ObservableObject {
         while !Task.isCancelled && !stopped {
             if active && flight == nil && !sending {
                 await exchange(.read)
-                failures = session?.status == .offline ? min(failures + 1, 5) : 0
+                // An offline worker can still have a healthy, paginated journal.
+                failures = connected ? 0 : min(failures + 1, 5)
             }
             let delay: Int
             if !active || flight != nil { delay = 200 }
@@ -57,6 +61,7 @@ final class DevelopmentConnection: ObservableObject {
     }
 
     func disconnect() {
+        connected = false
         visibilityTimer?.cancel()
         preview?.disconnect()
         generation = UUID()
@@ -120,6 +125,7 @@ final class DevelopmentConnection: ObservableObject {
             else { throw LinkError.offline }
             guard !Task.isCancelled, flight == token else { return }
             try session.receive(result)
+            connected = true
             visibilityTimer?.cancel()
             visibilityTimer = Task { [weak self] in
                 do { try await Task.sleep(for: .seconds(6)) } catch { return }
@@ -190,7 +196,11 @@ struct DevelopmentWindow: View {
                 #if STEWARD_WINDOW_CHECK
                 Text("Fictional connection check · read only").padding()
                 #else
-                composer(session)
+                if session.readOnly {
+                    Text("Viewing only · project execution disabled on this connection").padding()
+                } else {
+                    composer(session)
+                }
                 #endif
             } else {
                 Spacer()
@@ -214,6 +224,11 @@ struct DevelopmentWindow: View {
             }
         }
         .task { await connection.run() }
+        #if !STEWARD_WINDOW_CHECK
+        .task {
+            if DevelopmentConnection.verifying { await verifyDevelopment() }
+        }
+        #endif
         #if STEWARD_WINDOW_CHECK
         .task { await checkWindow() }
         #endif
@@ -222,6 +237,28 @@ struct DevelopmentWindow: View {
         .onChange(of: composeRequest) { focus = true }
         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.willSleepNotification)) { _ in connection.suspend(true) }
         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)) { _ in connection.suspend(false) }
+    }
+
+    // Same signed client, enrolled stream, Keychain and window as normal.
+    // This invocation cannot claim a lease, submit, or print any row text.
+    @MainActor private func verifyDevelopment() async {
+        defer { NSApp.terminate(nil) }
+        var first: [DesktopRow]?
+        for _ in 0..<200 {
+            do { try await Task.sleep(for: .milliseconds(200)) } catch { return }
+            guard let session = connection.session, session.visible, !session.behind,
+                  NSApp.windows.contains(where: { $0.isVisible }) else { continue }
+            guard connection.preview == nil, session.readOnly, session.status == .idle,
+                  !session.composing, !session.mayClaim, !session.rows.isEmpty else { return }
+            if let first {
+                guard first == session.rows else { return }
+                print("Development verified: \(first.count) rows, two read-only connections.")
+                return
+            }
+            first = session.rows
+            connection.disconnect()
+            guard session.rows.isEmpty else { return }
+        }
     }
 
     #if STEWARD_WINDOW_CHECK
@@ -288,6 +325,7 @@ struct DevelopmentWindow: View {
                 }.scrollTargetLayout().padding(24).frame(maxWidth: terminal ? .infinity : 860)
             }
             .scrollPosition(id: $anchor, anchor: .top)
+            .modifier(ManualScroll { follow = false; if let anchor { connection.pin(anchor, from: token) } })
             .onChange(of: anchor) { if !follow, let anchor { connection.pin(anchor, from: token) } }
             .onAppear {
                 if let saved = session.anchor { follow = false; proxy.scrollTo(saved, anchor: .top) }
@@ -327,7 +365,9 @@ struct DevelopmentWindow: View {
                 .accessibilityLabel("Development message")
             HStack {
                 if connection.limit { Text("Message exceeds 32,000 characters").foregroundStyle(.orange) }
-                else { Text("Return for a new line").foregroundStyle(.secondary) }
+                else if session.hasRejectedDraft && !session.canRestore {
+                    Text("Save your new text and clear the composer to restore the rejected draft.")
+                } else { Text("Return for a new line").foregroundStyle(.secondary) }
                 Spacer()
                 if session.canRestore { Button("Restore rejected draft") { connection.recover(from: id) } }
                 Button("Send  ⌘↩") { connection.act(.submit, from: id, draft: draft) }
@@ -336,5 +376,16 @@ struct DevelopmentWindow: View {
             }.font(.callout)
         }.padding(12).background(.background, in: RoundedRectangle(cornerRadius: 14))
             .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.secondary.opacity(0.3))).padding()
+    }
+}
+
+private struct ManualScroll: ViewModifier {
+    let pause: () -> Void
+    @ViewBuilder func body(content: Content) -> some View {
+        if #available(macOS 15, *) {
+            content.onScrollPhaseChange { _, phase in
+                if phase == .interacting { pause() }
+            }
+        } else { content }
     }
 }

@@ -1,13 +1,14 @@
 // Dedicated inherited pipes, never a project socket or an executable selected
 // by the model. Only the broker sees the checkout. Only the worker sees Pi
 // history and model credentials. The supervisor must isolate both processes.
-import { closeSync, constants, fstatSync, fsyncSync, ftruncateSync, openSync, readFileSync, writeSync } from 'node:fs';
+import { closeSync, constants, fstatSync, fsyncSync, ftruncateSync, lstatSync, openSync, readFileSync,
+  readdirSync, realpathSync, writeFileSync, writeSync } from 'node:fs';
 import { dirname, join, matchesGlob } from 'node:path';
 import { Socket } from 'node:net';
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { check, exact, identifier, position } from './checks.mjs';
-import { digest, fingerprint, measureRuntime, measureWorkspace, regular } from './inventory.mjs';
+import { digest, fingerprint, measureRuntime, measureWorkspace, regular, syncDirectory } from './inventory.mjs';
 import { resultHash } from './effects.mjs';
 import { validatePolicy, verifyActivation } from './authority.mjs';
 import { frameLimit } from './journal.mjs';
@@ -80,15 +81,17 @@ export function queryFiles(cwd, paths, name, args, until) {
 
 // Pi computes the edit in memory. It cannot create directories, follow a
 // spelling variant, or write until the complete result fits both limits.
-export function fileOperations(path, before) {
-  textFile(before);
+export function fileOperations(path, before, create = false) {
+  if (create) check(before === undefined && realpathSync(dirname(path)) === dirname(path)
+    && !lstatSync(path, { throwIfNoEntry: false }));
+  else textFile(before);
   let proposed;
   const access = async target => check(target === path);
   return {
     operations: {
       access,
       async mkdir(dir) { check(dir === dirname(path)); },
-      async readFile(target) { await access(target); return before; },
+      async readFile(target) { await access(target); check(!create); return before; },
       async writeFile(target, content) {
         await access(target);
         check(!proposed && typeof content === 'string' && content.isWellFormed());
@@ -98,6 +101,12 @@ export function fileOperations(path, before) {
       },
     },
     commit(name, until) {
+      if (create) {
+        check(name === 'write' && proposed && realpathSync(dirname(path)) === dirname(path) && Date.now() < until);
+        writeFileSync(path, proposed, { flag: 'wx', flush: true, mode: 0o600 });
+        syncDirectory(dirname(path));
+        return check(regular(path).equals(proposed));
+      }
       if (name === 'read') return check(!proposed);
       check(proposed && regular(path).equals(before));
       const fd = openSync(path, constants.O_RDWR | constants.O_NOFOLLOW | constants.O_NONBLOCK);
@@ -111,6 +120,46 @@ export function fileOperations(path, before) {
       check(regular(path).equals(proposed));
     },
   };
+}
+
+// Explicit directory-wide source grant, including existing files. No
+// recursion or globs. Individually listed files keep their narrower grants.
+export function creatable(policy, path) {
+  return typeof path === 'string' && path.length <= 512 &&
+    /^(?:[a-zA-Z0-9_][a-zA-Z0-9_.-]*\/)+[a-zA-Z0-9_][a-zA-Z0-9_.-]*\.(?:mjs|js|swift|md)$/.test(path) &&
+    policy.project?.sourceDirs.includes(dirname(path)) === true;
+}
+
+export function approvedPaths(cwd, policy, name) {
+  const paths = new Set(policy[name]);
+  for (const dir of policy.project?.sourceDirs ?? []) {
+    const root = join(cwd, dir);
+    check(realpathSync(root) === root);
+    for (const item of readdirSync(root, { withFileTypes: true })) {
+      const path = `${dir}/${item.name}`;
+      if (!item.isFile() || !creatable(policy, path)) continue;
+      // Files covered by the initial inventory retain their individual grants.
+      if (projectFile(policy, path)) continue;
+      if (name !== 'bash' || path.endsWith('.mjs')) paths.add(path);
+    }
+  }
+  return [...paths];
+}
+
+function projectFile(policy, path) {
+  return ['read', 'grep', 'find', 'ls', 'edit', 'write', 'bash'].some(name => policy[name].includes(path));
+}
+
+// No project code ever runs as the broker. A fixed command goes to a
+// supervisor-provided, independently isolated, read-only test runner.
+export async function testProject(control, request) {
+  check(control);
+  await send(control, request);
+  const { value } = await control.replies.next();
+  exact(value, ['request', 'passed', 'summary']);
+  check(value.request === fingerprint(request) && typeof value.passed === 'boolean' &&
+    typeof value.summary === 'string' && value.summary.length <= 16000 && !value.summary.includes('\0'));
+  return { content: [{ type: 'text', text: `Tests ${value.passed ? 'passed' : 'failed'}.\n${value.summary}` }] };
 }
 
 export async function toolClient(pi, config, binding, permitted, input = process.stdin, output = process.stdout) {
@@ -162,9 +211,11 @@ export async function toolClient(pi, config, binding, permitted, input = process
   };
 }
 
-export async function serveTools(config, input, output, control) {
+export async function serveTools(config, input, output, control, runner) {
   const { cwd, stream, publicKey, manifestHash, epoch, until, policy, sdk, runtimeHash } = config;
   const names = validatePolicy('development', policy);
+  check(!!runner === !!policy.project?.nodeTest);
+  if (runner) runner.replies = frames(runner);
   check(process.cwd() === cwd && position(until) && Date.now() < until);
   const permits = frames(control);
   async function confirm(frame) {
@@ -206,7 +257,10 @@ export async function serveTools(config, input, output, control) {
         names.includes(name) && measure() === workspaceHash);
       calls.add(call);
       const fileTool = ['read', 'edit', 'write'].includes(name);
-      if (fileTool) check(policy[name].includes(args.path));
+      const paths = approvedPaths(cwd, policy, name);
+      const create = name === 'write' && !paths.includes(args.path) && creatable(policy, args.path)
+        && !projectFile(policy, args.path);
+      if (fileTool) check(paths.includes(args.path) || create);
       const effect = entry => confirm({ action: 'effect', id: operation, entry });
       const callHash = digest(call);
       await effect({ action: 'reserve', call: callHash, name, args: fingerprint(args), before: workspaceHash });
@@ -214,9 +268,12 @@ export async function serveTools(config, input, output, control) {
       let file, result;
       if (fileTool) {
         const path = join(cwd, args.path);
-        file = fileOperations(path, regular(path));
+        file = fileOperations(path, create ? undefined : regular(path), create);
         result = await definitions(pi, cwd, file)[name].execute(call, args);
-      } else result = queryFiles(cwd, policy[name], name, args, until);
+      } else if (runner && name === 'bash' && args.command === 'node --test') {
+        exact(args, ['command']);
+        result = await testProject(runner, { stream, epoch, operation, call: callHash, workspaceHash });
+      } else result = queryFiles(cwd, paths, name, args, until);
       check(!result.isError && result.content.every(c => c.type === 'text') && Date.now() < until);
       Object.assign(reply, { call, result });
       check(Buffer.byteLength(JSON.stringify(reply)) < frameLimit);
@@ -249,7 +306,10 @@ if (import.meta.main) {
     const stop = () => process.exit(1);
     control.on('error', stop);
     control.on('end', stop);
-    await serveTools(config, process.stdin, process.stdout, control);
+    const runner = config.policy?.project?.nodeTest ? new Socket({ fd: 4, readable: true, writable: true }) : undefined;
+    runner?.on('error', stop);
+    await serveTools(config, process.stdin, process.stdout, control, runner);
+    runner?.destroy();
     control.off('end', stop);
     control.end();
   } catch { process.exit(1); }
