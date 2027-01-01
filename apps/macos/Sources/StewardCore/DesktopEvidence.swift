@@ -57,13 +57,33 @@ struct DesktopLedger {
     static let interruption = "Interrupted before a final reply. Recorded tool activity is preserved. The last model request is unconfirmed. Do not resend."
     static let compactionStop = "Interrupted during compaction. No summary was saved and no tools ran. The model request is unconfirmed. Do not resend."
     static let dispatchStop = "Interrupted before model dispatch. No model request was sent and no tools ran. Do not resend."
-    static let allowedNotices = ["Compacting context", "Context compacted", "Interrupted · inspect before continuing",
+    static let compacting = "Compacting context"
+    static let compacted = "Context compacted"
+    static let allowedNotices = [compacting, compacted, "Interrupted · inspect before continuing",
                                  "Model stopped · inspect before continuing", "Quota stop · inspect before continuing"]
+
+    // The producer can finish compacting after its final answer. Only a
+    // complete start/end pair can preserve that answer across a page cut.
+    // Any tool makes an earlier answer interim, even if the tool succeeded.
+    enum ReplyTail {
+        case none, answer, compactingAfterAnswer
+
+        mutating func observe(_ row: DesktopRow) {
+            switch row.kind {
+            case .answer where !row.body.isEmpty: self = .answer
+            case .notice where self == .answer && row.body == DesktopLedger.compacting:
+                self = .compactingAfterAnswer
+            case .notice where self == .compactingAfterAnswer && row.body == DesktopLedger.compacted:
+                self = .answer
+            default: self = .none
+            }
+        }
+    }
     enum Ending { case reply, noReply, interrupted }
     private(set) var endings: [Int: Ending] = [:]
-    private var watermark: Int?
+    private(set) var watermark: Int?
     private var turn = 0
-    private var answered = false
+    private var tail = ReplyTail.none
     private var checkedTool = false
     private var validPrefix = true
     private var notice: Ending?
@@ -75,7 +95,7 @@ struct DesktopLedger {
     // turn until we also know its extent and have accounted for every call.
     private mutating func settle(through: Int) throws {
         guard turn != 0 else { return }
-        guard turn <= through, reservation == nil, answered || notice != nil else {
+        guard turn <= through, reservation == nil, tail == .answer || notice != nil else {
             throw DesktopSession.Problem.invalid
         }
         endings[turn] = notice ?? .reply
@@ -100,13 +120,13 @@ struct DesktopLedger {
                 guard turn == 0 || (row.kind != .owner && row.kind != .tool) else { throw DesktopSession.Problem.invalid }
                 if turn != 0 && row.kind == .answer {
                     guard !row.body.isEmpty else { throw DesktopSession.Problem.invalid }
-                    answered = true
                 }
                 if turn != 0 && row.kind == .notice {
                     guard row.body != Self.emptyStop, row.body != Self.interruption,
                           row.body != Self.compactionStop, row.body != Self.dispatchStop else { throw DesktopSession.Problem.invalid }
                     if !Self.allowedNotices.contains(row.body) { validPrefix = false }
                 }
+                if turn != 0 { tail.observe(row) }
                 continue
             }
             guard fact.valid else { throw DesktopSession.Problem.invalid }
@@ -115,7 +135,7 @@ struct DesktopLedger {
                 try settle(through: through)
                 previousTurn = turn
                 turn = row.seq
-                answered = false
+                tail = .none
                 checkedTool = false
                 validPrefix = true
                 notice = nil
@@ -135,6 +155,7 @@ struct DesktopLedger {
                 guard row.kind == .tool, turn > 0, fact.turn == turn, let call = fact.call else {
                     throw DesktopSession.Problem.invalid
                 }
+                tail = .none
                 if fact.outcome == .reserved {
                     guard call == row.seq && reservation == nil else { throw DesktopSession.Problem.invalid }
                     reservation = fact
@@ -201,6 +222,39 @@ struct DesktopLedger {
             return DesktopActivity(passed ? "Isolated tests passed" : "Isolated tests failed",
                                    "\(detail)\n\(summary)", passed ? .success : .failure)
         case .admitted, .noReply, .interrupted, .reserved: return nil
+        }
+    }
+}
+
+// Adapt the validated broker vocabulary at the client boundary. Literal
+// output and answer Markdown never participate in choosing an outcome.
+extension DesktopEvidence.Tool {
+    var readingTool: ReadingTranscript.Tool {
+        switch self {
+        case .read: return .read
+        case .grep: return .search
+        case .find: return .find
+        case .ls: return .list
+        case .edit: return .edit
+        case .write: return .write
+        case .bash: return .check
+        }
+    }
+}
+
+extension DesktopEvidence.Outcome {
+    var readingResult: ReadingTranscript.Outcome? {
+        switch self {
+        case .admitted, .noReply, .interrupted, .reserved: return nil
+        case .declined: return .refused
+        case .recorded: return .recorded
+        case .changed: return .changed
+        case .unchanged: return .unchanged
+        case .syntaxPassed: return .syntaxPassed
+        case .syntaxFailed: return .syntaxFailed
+        case .testsPassed: return .testsPassed
+        case .testsFailed: return .testsFailed
+        case .runnerSucceeded: return .runnerSucceeded
         }
     }
 }

@@ -46,7 +46,7 @@ public final class DesktopSession {
             }
         }
     }
-    private struct Completion: Codable, Equatable {
+    private struct ReceiptCheck: Codable, Equatable {
         // A legacy manager has no evidence watermark. Once observed, never
         // drop the requirement during partial verification, even on relaunch.
         let through: Int?
@@ -64,7 +64,8 @@ public final class DesktopSession {
         // there is no pending key or restorable text; the notice stays in history.
         var interruption: Interruption?
         var checking: Interruption?
-        var completing: Completion?
+        var admitting: ReceiptCheck?
+        var completing: ReceiptCheck?
         var silent: Bool?
         var anchor: Int?
     }
@@ -116,11 +117,17 @@ public final class DesktopSession {
     public private(set) var mayClaim = false
     public private(set) var progress = ""
     public var rows: [DesktopRow] { visible ? history : [] }
+
+    private func disclosed(_ row: DesktopRow) -> Bool {
+        guard let fact = row.evidence, fact.outcome == .noReply else { return true }
+        return ledger.endings[fact.turn] == .noReply
+    }
+
     // Retain the original row sequence for protocol, snapshot and bookmark
     // checks. Collapse only the two verified halves of a call in the window.
     public var timeline: [DesktopRow] {
         rows.filter { row in
-            if let fact = row.evidence, fact.outcome == .noReply { return ledger.endings[fact.turn] == .noReply }
+            guard disclosed(row) else { return false }
             guard let call = row.evidence?.call else { return true }
             return call == row.seq
         }
@@ -133,7 +140,80 @@ public final class DesktopSession {
         guard visible, row.seq > 0, row.seq <= history.count, history[row.seq - 1] == row else { return nil }
         return ledger.activity(row, history: history, held: status == .held && !behind)
     }
+
+    // A menu can outlive its window contents. Separate permission to read
+    // this projection from permission to fill this particular empty draft.
+    public struct ReadingAccess {
+        // Opaque UI identity, stable across keystrokes and progress-only reads.
+        public let projection: UUID
+        fileprivate let editor: UUID
+        public let canEdit: Bool
+    }
+    private var projection = UUID()
+    public private(set) var reading: ReadingTranscript?
+    public var readingAccess: ReadingAccess {
+        ReadingAccess(projection: projection, editor: revision,
+                      canEdit: visible && !behind && !readOnly && draft.isEmpty && state.key == nil)
+    }
+    public func isCurrent(_ access: ReadingAccess) -> Bool {
+        visible && reading != nil && access.projection == projection
+    }
+    private func rebuildReading() {
+        reading = ReadingTranscript(history.compactMap(readingEntry))
+        projection = UUID()
+    }
+    public func source(for entry: ReadingTranscript.Entry, from access: ReadingAccess) -> String? {
+        guard isCurrent(access), let row = reading?.row(at: entry.id),
+              let current = row.id == entry.id ? row.entry : row.result,
+              current == entry, current.source.utf8.elementsEqual(entry.source.utf8) else { return nil }
+        return current.source
+    }
+    public func editAsDraft(_ entry: ReadingTranscript.Entry, from access: ReadingAccess) throws -> Bool {
+        guard access.canEdit, access.editor == revision, readingAccess.canEdit,
+              entry.role == .owner || entry.role == .answer,
+              let text = source(for: entry, from: access), !text.isEmpty,
+              text.utf16.count <= 32000 else { return false }
+        try edit(text)
+        return true
+    }
+
+    // Keep both call halves for inspection and copying. Just as in timeline,
+    // an unsettled stop is hidden and the result is shown at its reservation.
+    private func readingEntry(_ row: DesktopRow) -> ReadingTranscript.Entry? {
+        guard disclosed(row) else { return nil }
+        let role: ReadingTranscript.Role
+        var evidence: ReadingTranscript.Evidence?
+        switch row.kind {
+        case .owner:
+            role = .owner
+            if let stop = state.interruption, stop.key.base == row.seq - 1, history.count >= stop.end {
+                evidence = .turn(.interrupted)
+            } else if let activity = activity(for: row) {
+                switch ledger.endings[row.seq] {
+                case .reply: evidence = .turn(.completed)
+                case .noReply: evidence = .turn(.emptyStop)
+                case .interrupted: evidence = .turn(.interrupted)
+                case nil: evidence = .turn(activity.tone == .attention ? .unresolved : .admitted)
+                }
+            }
+        case .notice: role = .notice
+        case .answer: role = .answer
+        case .tool:
+            role = .tool
+            if let fact = row.evidence, let call = fact.call, let tool = fact.tool,
+               let activity = activity(for: history[call - 1]) {
+                if fact.outcome == .reserved {
+                    evidence = .reserved(tool.readingTool, activity.tone == .attention ? .unresolved : .pending)
+                } else if let outcome = fact.outcome.readingResult {
+                    evidence = .result(call: call, tool: tool.readingTool, outcome: outcome, detail: activity.detail)
+                }
+            }
+        }
+        return .init(row.seq, role, row.body, evidence: evidence)
+    }
+
     public var receiptTitle: String? {
+        if state.admitting != nil { return "Verifying admission · do not resend" }
         switch outcome {
         case .unknown: return "Admission uncertain · do not resend"
         case .accepted: return status == .held ? "Admitted · turn unresolved" : "Turn admitted"
@@ -155,7 +235,7 @@ public final class DesktopSession {
     public var behind: Bool { history.count < max(state.head, boundary ?? 0) }
     // A button press captures this exact draft revision, connection and cursor.
     // Nothing stored in the bookmark can recreate the gesture.
-    public struct SendIntent: Equatable {
+    public struct SendIntent: Hashable {
         fileprivate let revision: UUID
         fileprivate let epoch: Int
         fileprivate let head: Int
@@ -170,7 +250,7 @@ public final class DesktopSession {
     public var canSend: Bool { composing && sendIntent != nil }
     public var hasRejectedDraft: Bool { visible && state.outcome == .rejected && state.original != nil }
     public var canRestore: Bool {
-        hasRejectedDraft && draft.isEmpty
+        !readOnly && !behind && hasRejectedDraft && draft.isEmpty
     }
 
     public init(stream: UUID, checkpoint: Data?, readOnly: Bool = false, snapshot: Data? = nil,
@@ -183,7 +263,8 @@ public final class DesktopSession {
             let stored = try JSONDecoder().decode(Bookmark.self, from: checkpoint)
             let pinned = stored.completing != nil || stored.checking?.through != nil
             let shortVersion = (stored.interruption ?? stored.checking)?.bookmarkVersion
-            guard stored.version == (shortVersion ?? (pinned ? 3 : stored.checking != nil ? 2 : 1)),
+            let expected = stored.admitting != nil ? 6 : shortVersion ?? (pinned ? 3 : stored.checking != nil ? 2 : 1)
+            guard stored.version == expected,
                   stored.stream == stream, stored.epoch >= 0, stored.head >= 0,
                   (stored.key != nil) == (stored.outcome == .unknown || stored.outcome == .accepted),
                   stored.original == nil || stored.outcome == .rejected || stored.outcome == .unknown,
@@ -192,7 +273,16 @@ public final class DesktopSession {
             else { throw Problem.invalid }
             if let key = stored.key {
                 guard key.epoch > 0, key.epoch <= stored.epoch, key.base >= 0, key.base <= stored.head,
-                      key.digest.count == 32 else { throw Problem.invalid }
+                       key.digest.count == 32 else { throw Problem.invalid }
+                if stored.outcome == .unknown {
+                    guard let original = stored.original, replayDigest(Data(original.utf8)) == key.digest
+                    else { throw Problem.invalid }
+                }
+            }
+            if let admission = stored.admitting {
+                guard stored.checking == nil, stored.completing == nil, stored.interruption == nil,
+                      stored.outcome == .unknown, let key = stored.key, key.base < stored.head,
+                      (0...key.base).contains(admission.through ?? 0) else { throw Problem.invalid }
             }
             if let completion = stored.completing {
                 guard stored.checking == nil, stored.interruption == nil, let key = stored.key,
@@ -204,7 +294,7 @@ public final class DesktopSession {
             if let stop = stored.interruption ?? stored.checking {
                 guard (stored.interruption == nil ? stored.key == stop.key : stored.outcome == nil && stored.checking == nil),
                       stop.key.epoch > 0, stop.key.epoch < stored.epoch,
-                       stop.validExtent, stop.end <= stored.head,
+                      stop.validExtent, stop.end <= stored.head,
                       stop.key.digest.count == 32, snapshot == nil else { throw Problem.invalid }
                 if let through = stop.through {
                     guard through > stop.key.base, through <= stored.head else { throw Problem.invalid }
@@ -243,6 +333,11 @@ public final class DesktopSession {
         guard next.anchor != state.anchor else { return }
         try commit(next)
     }
+    public func recover(from access: ReadingAccess) throws -> Bool {
+        guard isCurrent(access), access.canEdit, access.editor == revision, canRestore else { return false }
+        try recover()
+        return true
+    }
     public func recover() throws {
         guard canRestore, let original = state.original else { throw Problem.blocked }
         var next = state
@@ -253,6 +348,8 @@ public final class DesktopSession {
     }
     public func disconnect() {
         revision = UUID()
+        projection = UUID()
+        reading = nil
         request = nil
         boundary = nil
         visible = false
@@ -288,8 +385,12 @@ public final class DesktopSession {
         encoder.outputFormatting = [.withoutEscapingSlashes, .sortedKeys]
         let bytes = try encoder.encode(q)
         if action == .submit {
+            let replacingInterruption = state.interruption != nil
             try commit(next)
             revision = UUID()
+            // A legacy interruption label depends on the saved lookup. The
+            // next response may be a rejection without a single new row.
+            if replacingInterruption { rebuildReading() }
         }
         request = q
         return bytes
@@ -310,11 +411,13 @@ public final class DesktopSession {
         let suffix = (history + page.rows).dropFirst(base + 1).prefix { $0.kind != .owner }
         if suffix.count == 1, let row = suffix.first, row.kind == .notice,
            row.body == DesktopLedger.emptyStop { return .noReply }
-        guard suffix.contains(where: { $0.kind == .answer && !$0.body.isEmpty }),
-              !suffix.contains(where: { $0.kind == .notice &&
-                  ($0.body == DesktopLedger.interruption || $0.body == DesktopLedger.emptyStop ||
-                   $0.body == DesktopLedger.compactionStop || $0.body == DesktopLedger.dispatchStop) })
-        else { throw Problem.invalid }
+        var tail = DesktopLedger.ReplyTail.none
+        for row in suffix {
+            guard row.kind != .notice || row.body == DesktopLedger.compacting || row.body == DesktopLedger.compacted
+            else { throw Problem.invalid }
+            tail.observe(row)
+        }
+        guard tail == .answer else { throw Problem.invalid }
         return .reply
     }
 
@@ -328,6 +431,8 @@ public final class DesktopSession {
               !p.composing || ((q.action == .claim || composing) && (q.action == .claim || state.epoch == p.epoch)),
               !(p.composing && p.mayClaim) else { throw Problem.invalid }
         for (i, row) in p.rows.enumerated() where row.seq != history.count + i + 1 { throw Problem.invalid }
+        let refreshReading = reading == nil || !p.rows.isEmpty || status != p.status ||
+            ledger.watermark != p.settledThrough || state.epoch != p.epoch
         try ledger.apply(p.rows, after: q.after, head: p.head, through: p.settledThrough,
                          status: p.status, snapshot: snapshot != nil)
         if let snapshot {
@@ -351,6 +456,11 @@ public final class DesktopSession {
                   r.status != .accepted || p.status == .running || p.status == .held,
                   !(r.status == .rejected && state.outcome == .accepted) else { throw Problem.invalid }
             let cursor = history.count + p.rows.count
+            if let previous = state.admitting {
+                guard r.status != .rejected, (p.settledThrough ?? -1) >= (previous.through ?? -1)
+                else { throw Problem.invalid }
+                next.admitting = nil
+            }
             if let previous = state.completing {
                 guard r.status == .completed, (p.settledThrough ?? 0) >= (previous.through ?? 0) else { throw Problem.invalid }
             }
@@ -367,8 +477,7 @@ public final class DesktopSession {
             }
             if r.status == .interrupted {
                 guard q.action == .read, let end = r.end, key.epoch > 0, key.epoch < p.epoch,
-                       end > history.count || (r.phase != nil && end == history.count),
-                       end <= p.head, !p.composing else { throw Problem.invalid }
+                      end >= history.count, end <= p.head, !p.composing else { throw Problem.invalid }
                 let stop = Interruption(key: key, end: end, through: p.settledThrough, phase: r.phase)
                 guard stop.validExtent else { throw Problem.invalid }
                 if let prior = state.checking {
@@ -382,11 +491,17 @@ public final class DesktopSession {
                 next.checking = stop
             } else {
                 guard r.end == nil, r.phase == nil, state.checking == nil else { throw Problem.invalid }
-                if r.status == .completed && cursor < p.head {
+                if r.status == .accepted && cursor <= r.base && state.outcome == .unknown {
+                    // The lookup arrived before the owner row. Pin it without
+                    // discarding the original or allowing rejection on restart.
+                    // Older readers must stop until this check is resolved.
+                    next.version = 6
+                    next.admitting = ReceiptCheck(through: p.settledThrough)
+                } else if r.status == .completed && cursor < p.head {
                     // Preserve the lookup, original and second draft until
                     // the owner row and the whole turn are accounted for.
                     next.version = 3
-                    next.completing = Completion(through: p.settledThrough)
+                    next.completing = ReceiptCheck(through: p.settledThrough)
                 } else {
                     if r.status == .completed {
                         let ending = try completedTurn(p, base: r.base)
@@ -399,13 +514,13 @@ public final class DesktopSession {
                     if r.status != .rejected { next.original = nil }
                 }
             }
-        } else if state.checking != nil || state.completing != nil ||
+        } else if state.checking != nil || state.admitting != nil || state.completing != nil ||
                     (q.lookup != nil && state.outcome == .accepted) { throw Problem.invalid }
         // A receipt alone must not retire the pending draft. Verify the actual
         // owner bytes and terminal notice, even across a multipage reconnect.
         if let stop = next.checking ?? state.interruption, history.count <= stop.end,
            history.count + p.rows.count >= stop.end,
-           history.count < stop.end || (stop.phase != nil && !p.rows.isEmpty) {
+           history.count < stop.end || !p.rows.isEmpty || next.checking != nil {
             let rows = history + p.rows
             let owner = rows[stop.key.base], notice = rows[stop.end - 1]
             let activity = rows[(stop.key.base + 1)..<(stop.end - 1)]
@@ -414,7 +529,7 @@ public final class DesktopSession {
             switch stop.phase {
             case "compaction":
                 guard p.settledThrough == nil, activity.count == 1, activity.first?.kind == .notice,
-                      activity.first?.body == "Compacting context", notice.body == DesktopLedger.compactionStop
+                      activity.first?.body == DesktopLedger.compacting, notice.body == DesktopLedger.compactionStop
                 else { throw Problem.invalid }
             case "dispatch":
                 guard p.settledThrough == nil, activity.isEmpty, notice.body == DesktopLedger.dispatchStop
@@ -430,12 +545,10 @@ public final class DesktopSession {
                 else { throw Problem.invalid }
             default: throw Problem.invalid
             }
-            if stop.phase != nil, rows.count > stop.end, rows[stop.end].kind != .owner {
-                throw Problem.invalid
-            }
-            // With no watermark, a page cut exactly at a short notice may
-            // still hide a contradictory activity row for the same turn.
-            if stop.phase == nil || p.head == stop.end || rows.count > stop.end {
+            // A page cut at any interruption notice can hide more activity
+            // in the same turn. Keep the lookup until the boundary is known.
+            if rows.count > stop.end, rows[stop.end].kind != .owner { throw Problem.invalid }
+            if p.head == stop.end || rows.count > stop.end {
                 next.key = nil
                 next.original = nil
                 next.outcome = nil
@@ -452,13 +565,18 @@ public final class DesktopSession {
             request = nil
             return
         }
-        if state.head != p.head || state.epoch != p.epoch || state.outcome != next.outcome ||
+        if state.head != p.head || state.epoch != p.epoch || state.outcome != next.outcome || state.admitting != next.admitting ||
             state.checking != next.checking || state.completing != next.completing { try commit(next) }
         history.append(contentsOf: p.rows)
         if boundary == nil { boundary = p.head }
         visible = history.count >= (boundary ?? p.head)
         status = p.status
-        progress = visible ? p.progress : ""
+        // Progress belongs to the live head. The first visible page may
+        // still end before another writer's new turn.
+        progress = visible && !behind ? p.progress : ""
+        // Settlement and controller loss can change the same rows in place.
+        // Progress-only polls and keystrokes reuse the authorized projection.
+        if visible && refreshReading { rebuildReading() }
         composing = p.composing
         mayClaim = !readOnly && p.mayClaim
         request = nil

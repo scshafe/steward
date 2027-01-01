@@ -56,6 +56,9 @@ public struct Conversation: Identifiable {
     public let symbol: String
     public let title: String
     private var samples: [Event]
+    private let facts: [Int: ReadingTranscript.Evidence]
+    private let interim: Set<Event.ID>
+    public private(set) var readingIdentity = UUID()
     public private(set) var exercise: DevelopmentExercise?
     public var events: [Event] {
         guard let exercise else { return samples }
@@ -87,19 +90,26 @@ public struct Conversation: Identifiable {
     public var preview = false {
         didSet { if preview != oldValue { editorGeneration = UUID() } }
     }
-    mutating func leave() { editorGeneration = UUID() }
+    mutating func leave() {
+        editorGeneration = UUID()
+        readingIdentity = UUID()
+    }
     public var canPost: Bool {
         if let exercise { return exercise.isCurrent && exercise.view.canSubmit && !exercise.stopped }
         return !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
     public var activity: [Event] { events.filter { $0.kind == .tool } }
 
-    init(_ id: String, _ origin: Origin, _ symbol: String, _ title: String, _ events: [Event]) {
+    init(_ id: String, _ origin: Origin, _ symbol: String, _ title: String, _ events: [Event],
+         facts: [Int: ReadingTranscript.Evidence] = [:], anchor: Int? = nil, interim: Set<Event.ID> = []) {
         self.id = id
         self.origin = origin
         self.symbol = symbol
         self.title = title
         samples = events
+        self.facts = facts
+        self.interim = interim
+        localAnchor = anchor
     }
 
     init(exercise: DevelopmentExercise) {
@@ -108,8 +118,13 @@ public struct Conversation: Identifiable {
     }
 
     public mutating func simulate(_ action: DevelopmentExercise.Action) {
+        let wasVisible = exercise?.hidden == false
         exercise?.apply(action)
-        if exercise?.hidden == true { raw.removeAll(); expanded.removeAll() }
+        if exercise?.hidden == true {
+            if wasVisible { readingIdentity = UUID() }
+            raw.removeAll()
+            expanded.removeAll()
+        }
     }
 
     public mutating func simulate(_ action: DevelopmentExercise.Action, from reader: DevelopmentExercise) {
@@ -145,10 +160,37 @@ public struct Conversation: Identifiable {
         }
     }
 
+    public var readingTranscript: ReadingTranscript? {
+        guard exercise?.hidden != true else { return nil }
+        return ReadingTranscript(events.map { readingEntry(for: $0) })
+    }
+
+    private func readingEntry(for event: Event) -> ReadingTranscript.Entry {
+        let role: ReadingTranscript.Role
+        switch event.kind {
+        case .answer: role = .answer
+        case .owner: role = .owner
+        case .tool: role = .tool
+        case .proposal: role = .proposal
+        }
+        return ReadingTranscript.Entry(event.id, role, event.source, evidence: facts[event.id],
+            time: event.time, title: event.title, speaker: label(for: event),
+            provisional: exercise?.provisional.contains(event.id) ?? interim.contains(event.id),
+            blocks: event.blocks, lab: exercise != nil)
+    }
+
+    // Resolve the original event (including its disclosure and revision), not
+    // a replacement that happens to have the same position or visible text.
+    public func readingEvent(_ entry: ReadingTranscript.Entry, from snapshot: Conversation) -> Event? {
+        guard id == snapshot.id, readingIdentity == snapshot.readingIdentity,
+              let event = snapshot.events.first(where: { $0.id == entry.id }),
+              snapshot.readingEntry(for: event) == entry, readingEntry(for: event) == entry,
+              let text = source(for: event), text.utf8.elementsEqual(entry.source.utf8) else { return nil }
+        return event
+    }
+
     public mutating func move(by offset: Int) {
-        guard !events.isEmpty else { return }
-        let index = events.firstIndex { $0.id == anchor } ?? 0
-        anchor = events[max(0, min(index + offset, events.count - 1))].id
+        if let id = readingTranscript?.step(from: anchor, by: offset) { anchor = id }
     }
 
     public mutating func reveal(_ event: Event) {
@@ -158,8 +200,7 @@ public struct Conversation: Identifiable {
     }
 
     public func outputStatus(_ event: Event) -> String? {
-        guard let exercise, event.kind == .tool || event.kind == .answer else { return nil }
-        return exercise.provisional.contains(event.id) ? "Provisional" : "Final"
+        readingEntry(for: event).eventLabel
     }
 
     // Re-read the live projection on invocation, including delayed menus and
@@ -216,6 +257,18 @@ public struct Desk {
     public init() {
         do { sessions.append(Conversation(exercise: try DevelopmentExercise())) }
         catch { labUnavailable = true }
+    }
+
+    private var restoredMode = false
+    public mutating func openWorkspace(preferred: Mode) {
+        guard !restoredMode else { return }
+        restoredMode = true
+        sessions[selected].mode = preferred
+    }
+
+    public mutating func leaveWorkspace() {
+        // The sidebar can keep the same selection across a workspace switch.
+        sessions[selected].leave()
     }
 
     public var needsTick: Bool { sessions.last?.exercise?.needsTick == true }

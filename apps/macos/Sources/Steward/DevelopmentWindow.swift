@@ -2,11 +2,37 @@ import SwiftUI
 import AppKit
 import StewardCore
 
+enum DevelopmentLaunch {
+    // An explicitly offline launch of a connected bundle also uses sample
+    // preferences. Only a reviewed connected bundle can take the other path.
+    static let preview = ProcessInfo.processInfo.arguments.contains("--offline-preview") ||
+        Bundle.main.object(forInfoDictionaryKey: "StewardPreviewOnly") as? Bool != false
+
+    // An offline launch can share the connected app's bundle identifier.
+    // Keep its reader preferences separate even when bypassing the sample lab.
+    static let previewReading = UserDefaults(
+        suiteName: (Bundle.main.bundleIdentifier ?? "Steward") + ".PreviewReading")
+}
+
+extension View {
+    @ViewBuilder func developmentReadingPreferences(preview: Bool) -> some View {
+        if !preview {
+            self
+        } else if let store = DevelopmentLaunch.previewReading {
+            defaultAppStorage(store)
+        } else {
+            ContentUnavailableView("Preview preferences unavailable", systemImage: "slider.horizontal.3")
+        }
+    }
+}
+
 @MainActor
 final class DevelopmentConnection: ObservableObject {
     @Published private(set) var session: DesktopSession?
     @Published private(set) var message = "Checking this Mac…"
     @Published private(set) var generation = UUID()
+    // A send rotates the composer generation, but doesn't replace the reader.
+    private(set) var reader = UUID()
     @Published private var gesture: UUID?
     var sending: Bool { gesture != nil }
     @Published private(set) var limit = false
@@ -14,7 +40,7 @@ final class DevelopmentConnection: ObservableObject {
     private(set) var preview: DesktopSession.Preview?
     private var visibilityTimer: Task<Void, Never>?
     private var flight: UUID?
-    private var stopped = false
+    @Published private(set) var stopped = false
     private var active = true
     private var connected = false
     private(set) var verifyBookmark: (() throws -> Bool)?
@@ -27,8 +53,7 @@ final class DevelopmentConnection: ObservableObject {
             #else
             let purpose = Enrollment.Purpose.development
             #endif
-            if ProcessInfo.processInfo.arguments.contains("--offline-preview") ||
-                Bundle.main.object(forInfoDictionaryKey: "StewardPreviewOnly") as? Bool != false {
+            if DevelopmentLaunch.preview {
                 let example = DesktopSession.Preview(simulatedReceipts: true)
                 preview = example
                 session = try DesktopSession(stream: example.stream, checkpoint: nil) { _ in }
@@ -78,6 +103,7 @@ final class DevelopmentConnection: ObservableObject {
         connected = false
         visibilityTimer?.cancel()
         preview?.disconnect()
+        reader = UUID()
         generation = UUID()
         flight = nil
         gesture = nil
@@ -102,12 +128,25 @@ final class DevelopmentConnection: ObservableObject {
         catch { fault() }
     }
     func pin(_ id: Int, from token: UUID) {
-        guard generation == token, !Self.verifying else { return }
-        do { try session?.pin(id) } catch { fault() }
+        guard generation == token, !Self.verifying, let session, session.visible,
+              (session.anchor ?? 0) != id else { return }
+        objectWillChange.send()
+        do { try session.pin(id) } catch { fault() }
     }
-    func recover(from id: UUID) {
-        guard generation == id, !sending, session?.canRestore == true else { return }
-        do { try session?.recover(); generation = UUID() } catch { fault() }
+    func editAsDraft(_ entry: ReadingTranscript.Entry, from access: DesktopSession.ReadingAccess,
+                     generation token: UUID) -> Bool {
+        guard generation == token, active, !stopped, !sending, !limit, let session else { return false }
+        do {
+            guard try session.editAsDraft(entry, from: access) else { return false }
+            generation = UUID()
+            return true
+        } catch { fault(); return false }
+    }
+    func recover(from access: DesktopSession.ReadingAccess, generation id: UUID) {
+        guard generation == id, active, !stopped, !sending, !limit, let session else { return }
+        do {
+            if try session.recover(from: access) { generation = UUID() }
+        } catch { fault() }
     }
 
     func send(_ intent: DesktopSession.SendIntent?) {
@@ -188,8 +227,6 @@ struct DevelopmentWindow: View {
     let composeRequest: Int
     let showLab: () -> Void
     @FocusState private var focus: Bool
-    @State private var follow = true
-    @State private var anchor: Int?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -212,27 +249,8 @@ struct DevelopmentWindow: View {
                     }
                 }.font(.callout).padding()
                 Divider()
-                if session.visible {
-                    HSplitView {
-                        transcript(session)
-                        if mode == .split {
-                            activity(session).frame(minWidth: 250, idealWidth: 310, maxWidth: 460)
-                        }
-                    }
-                } else {
-                    Spacer()
-                    ContentUnavailableView("History hidden", systemImage: "lock", description: Text(connection.message))
-                    Spacer()
-                }
-                #if STEWARD_WINDOW_CHECK
-                Text("Fictional connection check · read only").padding()
-                #else
-                if session.readOnly {
-                    Text("Viewing only · project execution disabled on this connection").padding()
-                } else {
-                    composer(session)
-                }
-                #endif
+                transcript(session)
+                    .developmentReadingPreferences(preview: connection.preview != nil)
             } else {
                 Spacer()
                 Brand().frame(width: 72, height: 72)
@@ -252,6 +270,7 @@ struct DevelopmentWindow: View {
                 Picker("View", selection: $mode) {
                     ForEach(Mode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }.pickerStyle(.segmented).frame(width: 245)
+                    .help("Chat ⌘1   Terminal ⌘2   Split ⌘3")
             }
         }
         .task { await connection.run() }
@@ -331,141 +350,73 @@ struct DevelopmentWindow: View {
     #endif
 
     private func transcript(_ session: DesktopSession) -> some View {
-        let terminal = mode == .terminal
         let token = connection.generation
-        return ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: terminal ? 10 : 22) {
-                    ForEach(session.timeline) { row in
-                        let receipt = session.activity(for: row)
-                        VStack(alignment: .leading, spacing: 5) {
-                            HStack {
-                                Text(row.kind == .owner ? "You" : row.kind == .answer ? "Steward" :
-                                     row.kind == .notice ? "Notice" : receipt == nil ? "Tool history · no receipt" : "Execution")
-                                    .font(.headline).foregroundStyle(Color.tide)
-                                Spacer()
-                                Text("#\(row.seq)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                            }
-                            if row.kind == .owner, let receipt {
-                                ExecutionReceiptView(value: receipt, sample: connection.preview != nil)
-                            }
-                            if row.kind == .tool, let receipt {
-                                ExecutionReceiptView(value: receipt, sample: connection.preview != nil)
-                            } else if terminal || row.kind == .tool {
-                                Text(verbatim: row.body).font(.system(size: 13, design: .monospaced)).textSelection(.enabled)
-                            } else {
-                                MarkdownBody(blocks: Block.parse(row.body), size: 15, copyCode: { index in
-                                    guard token == connection.generation, session.visible,
-                                          session.rows.indices.contains(row.seq - 1), session.rows[row.seq - 1] == row else { return nil }
-                                    let blocks = Block.parse(row.body)
-                                    guard blocks.indices.contains(index), case let .code(_, text) = blocks[index] else { return nil }
-                                    return text
-                                })
-                            }
-                        }.id(row.seq)
-                    }
-                    if !session.progress.isEmpty {
-                        Text("Streaming…").font(.caption).foregroundStyle(.secondary)
-                        Text(verbatim: session.progress)
-                    }
-                    Color.clear.frame(height: 1).id(0)
-                }.scrollTargetLayout().padding(24).frame(maxWidth: terminal ? .infinity : 860)
-            }
-            .scrollPosition(id: $anchor, anchor: .top)
-            .modifier(ManualScroll { follow = false; if let anchor { connection.pin(anchor, from: token) } })
-            .onChange(of: anchor) { if !follow, let anchor { connection.pin(anchor, from: token) } }
-            .onAppear {
-                if let saved = session.timelineAnchor { follow = false; proxy.scrollTo(saved, anchor: .top) }
-                else { proxy.scrollTo(0, anchor: .bottom) }
-            }
-            .onChange(of: session.rows.count) { if follow { proxy.scrollTo(0, anchor: .bottom) } }
-            .onChange(of: session.progress) { if follow { proxy.scrollTo(0, anchor: .bottom) } }
-            .overlay(alignment: .bottomTrailing) {
-                Button(follow ? "Pause scrolling" : "Jump to latest") {
-                    follow.toggle()
-                    if follow {
-                        connection.pin(0, from: token)
-                        proxy.scrollTo(0, anchor: .bottom)
-                    } else if let anchor { connection.pin(anchor, from: token) }
-                }.buttonStyle(.bordered).padding(10)
-            }
+        let access = session.readingAccess
+        let resolve: (ReadingTranscript.Entry) -> String? = { entry in
+            guard token == connection.generation, session === connection.session else { return nil }
+            return session.source(for: entry, from: access)
         }
-    }
-
-    private func activity(_ session: DesktopSession) -> some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 12) {
-                Label("Execution", systemImage: "terminal").bold()
-                ForEach(session.timeline.filter { $0.kind != .answer }) { row in
-                    if let receipt = session.activity(for: row) {
-                        ExecutionReceiptView(value: receipt, sample: connection.preview != nil)
-                    } else if row.kind == .tool || row.kind == .notice {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(row.kind == .tool ? "Tool history · no receipt" : "Notice").font(.caption).foregroundStyle(.secondary)
-                            Text(verbatim: "#\(row.seq)  \(row.body)").font(.system(size: 12, design: .monospaced))
-                        }
-                    }
-                }
-            }.padding().frame(maxWidth: .infinity, alignment: .leading)
-        }.background(Color.paper)
+        let follow = Binding(get: { session.anchor == nil }, set: { latest in
+            guard token == connection.generation, session === connection.session, session.isCurrent(access) else { return }
+            if latest { connection.pin(0, from: token) }
+            else if session.anchor == nil, let last = session.reading?.rows.last {
+                connection.pin(last.id, from: token)
+            }
+        })
+        let edit: (ReadingTranscript.Entry, Bool) -> Void = { entry, _ in
+            if connection.editAsDraft(entry, from: access, generation: token) { focus = true }
+        }
+        return TranscriptSurface(identity: connection.reader, transcript: session.reading,
+                                 mode: mode, anchor: session.timelineAnchor ?? session.anchor,
+                                 sample: connection.preview != nil, progress: session.progress, followLatest: follow,
+                                 shortcutRevision: [token, access.projection],
+                                 resolve: resolve, pin: { entry in
+            if resolve(entry) != nil { connection.pin(entry.id, from: token) }
+        }, edit: access.canEdit && !connection.sending && !connection.limit ? edit : nil,
+           attachment: { _, _ in EmptyView() }, composer: {
+            #if STEWARD_WINDOW_CHECK
+            Text("Fictional connection check · read only").padding()
+            #else
+            if session.readOnly {
+                Text("Viewing only · project execution disabled on this connection").padding()
+            } else {
+                composer(session)
+            }
+            #endif
+        })
     }
 
     private func composer(_ session: DesktopSession) -> some View {
         let id = connection.generation
         let intent = session.sendIntent
+        let access = session.readingAccess
         return VStack {
             TextEditor(text: Binding(get: { session.draft }, set: { connection.edit($0, from: id) }))
-                .focused($focus).font(.body).frame(height: 72).scrollContentBackground(.hidden)
+                .focused($focus).font(.system(size: 16)).frame(height: 72).scrollContentBackground(.hidden)
                 .accessibilityLabel("Development message")
+                .accessibilityHint("Return for a new line. Command Return to send.")
             HStack {
                 if connection.limit { Text("Message exceeds 32,000 characters").foregroundStyle(.orange) }
-                else if session.hasRejectedDraft && !session.canRestore {
+                else if session.hasRejectedDraft && session.draft.isEmpty && session.behind {
+                    Text("Catching up before restoring the rejected draft.")
+                } else if session.hasRejectedDraft && !session.canRestore {
                     Text("Save your new text and clear the composer to restore the rejected draft.")
                 } else { Text("Return for a new line").foregroundStyle(.secondary) }
                 Spacer()
-                if session.canRestore { Button("Restore rejected draft") { connection.recover(from: id) } }
+                if session.canRestore && !connection.limit {
+                    Button("Restore rejected draft") { connection.recover(from: access, generation: id) }
+                }
                 Button("Send  ⌘↩") { connection.send(intent) }
                     .buttonStyle(.borderedProminent).keyboardShortcut(.return, modifiers: .command)
                     .disabled(intent == nil || connection.sending || connection.limit)
+                    // SwiftUI can retain an earlier shortcut action while the
+                    // button stays enabled. Rebind just that button, never the editor.
+                    .id(intent)
             }.font(.callout)
-        }.padding(12).background(.background, in: RoundedRectangle(cornerRadius: 14))
+        }
+        // Reconnects still accept drafts. A terminal storage fault cannot.
+        .disabled(connection.stopped)
+        .padding(12).background(.background, in: RoundedRectangle(cornerRadius: 14))
             .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.secondary.opacity(0.3))).padding()
-    }
-}
-
-// Fixed presentation fields only. No assistant Markdown or raw tool text can
-// set a receipt icon, label, color or test count in any of the three modes.
-private struct ExecutionReceiptView: View {
-    let value: DesktopActivity
-    let sample: Bool
-
-    private var style: (icon: String, color: Color) {
-        switch value.tone {
-        case .neutral: return ("doc.text", .secondary)
-        case .pending: return ("clock", .tide)
-        case .attention: return ("exclamationmark.triangle", .orange)
-        case .success: return ("checkmark.circle", .green)
-        case .failure: return ("xmark.circle", .red)
-        }
-    }
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Label((sample ? "Simulated · " : "") + value.title, systemImage: style.icon)
-                .font(.callout.weight(.medium)).foregroundStyle(style.color)
-            Text(verbatim: value.detail).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-        }
-        .fixedSize(horizontal: false, vertical: true)
-        .accessibilityElement(children: .combine)
-    }
-}
-
-private struct ManualScroll: ViewModifier {
-    let pause: () -> Void
-    @ViewBuilder func body(content: Content) -> some View {
-        if #available(macOS 15, *) {
-            content.onScrollPhaseChange { _, phase in
-                if phase == .interacting { pause() }
-            }
-        } else { content }
     }
 }

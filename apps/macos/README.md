@@ -18,6 +18,49 @@ These are **drawn studies**, not screenshots. The owner reviewed a temporary
 native preview at `c2cbf44` ([evidence](../../docs/readiness.md#mac-review-boundary)).
 That result does not cover subsequent builds, typography, focus or accessibility.
 
+## Read one conversation three ways
+
+The window starts in **Chat** and remembers the last view you choose. Use
+**⌘1** for Chat, **⌘2** for Terminal and **⌘3** for Split. **⌘L** focuses
+the draft. Try switching views halfway through typing a second message.
+The offline preview and Development lab keep their choices separate from
+the connected window.
+
+- **Chat** renders replies as Markdown and lightly shades your messages.
+  Use the source button to see the original text. **Edit as new draft**
+  copies a message into an empty composer. It doesn't change the original
+  or send the copy.
+- **Terminal** shows the same events in order, with literal text and event
+  numbers. It's a transcript. Typing a shell command in the composer would
+  send it as a message.
+- **Split** keeps the conversation on the left and execution on the right.
+  Drag the divider or focus it and use the arrow keys. Double-click to
+  restore 65/35. Scroll the execution pane without moving your bookmark.
+  The right pane groups entries by turn. A check and its verified result
+  share an entry; historical rows without receipts stay separate. The
+  count in each heading is the number of entries, not actions taken.
+  Press **⇧⌘E** for the next issue or follow a receipt link to reveal its
+  details. Use the reverse link to inspect that event in context.
+  **Back to reading** or **Esc** returns to your place.
+
+Use **⌥⌘↑** and **⌥⌘↓** to step through events. Pause scrolling to read an
+earlier message while work arrives. **⌘J** returns to the latest activity
+and resumes following. Provisional progress can change or disappear; it
+doesn't get its own event number or bookmark.
+
+**What did the check establish?** Admission means a message was accepted.
+Conversation completion doesn't tell you whether a check passed. Expand the
+check's own receipt to see its scope and result. A successful runner exit
+without test counts is shown separately from passing tests. An unresolved
+operation needs inspection before any new action. Older activity with no
+receipt remains unverified, even if the text says “passed.”
+
+**Verifying admission** means the receipt arrived before the page containing
+your message. The client retains both the submitted text and your next draft.
+Let this reader finish checking the history before rolling back: an older
+reader will refuse the temporary version 6 bookmark. Reconnect only reads;
+it never sends the message again.
+
 ## Local preview on a Mac
 
 Use a reviewed checkout, **macOS 14 or later** and an existing Swift 5.9+
@@ -100,14 +143,20 @@ remote host. Do not test actual client replacement with valuable drafts.
    Type an invented draft, preview it, then switch modes and sessions. Does it
    feel like the same conversation? **Morning brief** has a table and a suggestion.
 2. In **Route playback**, inspect Markdown, copy the Swift snippet, and edit a
-   copy as a new draft. A nonempty draft prevents replacement. Resize Split,
-   select an execution row to reveal its source, then try Terminal. Change
+    copy as a new draft. A nonempty draft prevents replacement. Resize Split,
+    follow a reverse link to an event, then try Terminal. Change
    reading width, font and terminal theme with **Aa**. Terminal is not a shell.
-3. **Send demo** adds literal text, a simulated activity and a canned reply. No
+3. In **Receipt rehearsal**, open Split and follow the link from the route
+   explanation to its failed check. Collapse the details, then follow the
+   same link again. Expect the result to reopen. Compare the route failure,
+   refused write and successful formatter check. Follow the unresolved edit
+   back into the conversation. Switch to Terminal, then Chat. Your original
+   reading position and draft should still be there.
+4. **Send demo** adds literal text, a simulated activity and a canned reply. No
    code runs from input. The renderer is a subset: headings, simple lists,
    pipe tables, inline Markdown and fenced code with basic Swift highlighting.
    No external link opening. The clipboard changes only on explicit copy.
-4. Close the launching terminal after `./preview` returns. The app should stay
+5. Close the launching terminal after `./preview` returns. The app should stay
    usable. Test system light/dark, sidebar collapse, VoiceOver, narrow widths,
    keyboard focus and large type. Report layout or compiler issues and which
    presentation should open by default. Use only fictional material.
@@ -115,8 +164,8 @@ remote host. Do not test actual client replacement with valuable drafts.
 | Shortcut | Action |
 | --- | --- |
 | ⌘1 / ⌘2 / ⌘3 | Chat / Terminal / Split |
-| ⌘F / ⌘L | Find a session by title or content / focus draft |
-| ⌘[ / ⌘] | Previous / next session |
+| ⌘F / ⌘L | Find a lab session by title or content / focus draft |
+| ⌘[ / ⌘] | Previous / next lab session |
 | ⌥⌘↑ / ⌥⌘↓ / ⌘J | Previous event / next event / latest |
 | Return / ⌘Return | New line / Send demo |
 

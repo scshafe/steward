@@ -1,6 +1,7 @@
 // All people, places, activities and results are invented. Tool rows are text, not instructions.
 extension Conversation {
-    static let examples = [
+    // Never share initial reader or editor generations between workspaces.
+    static var examples: [Conversation] { [
         Conversation("walk", .personal, "map", "Harbor walk", [
             Event(1, "16:08", .owner, "I have an hour before dusk. Can I get to North Light on foot without rushing?"),
             Event(2, "16:08", .tool, "Quay → Lookout     1.4 km\nLookout → Light    1.8 km\nDirect crossing    2.1 km", title: "Compared two paths"),
@@ -56,6 +57,56 @@ extension Conversation {
             Event(2, "11:42", .tool, "Ink on fog     8.1 : 1\nMint on navy   9.4 : 1", title: "Compared sample colors"),
             Event(3, "11:43", .answer, "# Mint on navy\nUse a **ring** for the selected stop so that the difference doesn’t depend on color alone."),
             Event(4, "11:43", .proposal, "Compare the selected pin with a hollow outline in both themes.", title: "Try a second shape")
-        ])
-    ]
+        ]),
+        Conversation("receipts", .project, "text.badge.checkmark", "Receipt rehearsal", [
+            Event(1, "14:00", .owner, "Review the old marker trace."),
+            Event(2, "14:00", .tool, "Tests passed. No original receipt was kept.", title: "Imported output"),
+            Event(3, "14:03", .owner, "Pause the review for a moment."),
+            Event(4, "14:03", .answer, ""),
+            Event(5, "14:06", .owner, "Explain how the route handles an empty day."),
+            Event(6, "14:06", .tool, "Check requested · route examples"),
+            Event(7, "14:06", .tool, "Empty route · expected 0 stops, received 1"),
+            Event(8, "14:07", .tool, "Write requested · sample itinerary"),
+            Event(9, "14:07", .tool, "Outside the rehearsal boundary"),
+            Event(10, "14:08", .tool, "Check requested · formatter examples"),
+            Event(11, "14:08", .tool, "Formatter · short day and empty day"),
+            Event(12, "14:09", .answer, """
+            # Leave an empty day empty
+            The **route** inserts a fallback stop. The **formatter** just describes the stops it receives. Those are two different checks.
+
+            ```swift
+            let stops: [String] = []
+            let caption = stops.isEmpty ? "Free day" : stops.joined(separator: " → ")
+            ```
+
+            ## Reading the trace
+            Follow the route check to see the unexpected stop. The formatter check covers the caption only. Neither changes the itinerary.
+            """),
+            Event(13, "14:11", .owner, "Check the alternate route from the other writer."),
+            Event(14, "14:11", .tool, "Edit reserved · waiting for an outcome")
+        ], facts: [
+            1: .turn(.interrupted), 3: .turn(.completed), 4: .turn(.emptyStop), 5: .turn(.completed),
+            6: .reserved(.check, .pending),
+            7: .result(call: 6, tool: .check, outcome: .testsFailed, detail: "2 tests · 1 passed · 1 failed · route subset"),
+            8: .reserved(.write, .pending),
+            9: .result(call: 8, tool: .write, outcome: .refused, detail: "Write declined · no change"),
+            10: .reserved(.check, .pending),
+            11: .result(call: 10, tool: .check, outcome: .testsPassed, detail: "2 tests · 2 passed · formatter subset"),
+            13: .turn(.admitted), 14: .reserved(.edit, .unresolved)
+        ], anchor: 12),
+        Conversation("recovery", .project, "lifepreserver", "Buoy label recovery", [
+            Event(1, "15:10", .owner, "Shorten the buoy label on the practice chart."),
+            Event(2, "15:10", .tool, "Finished · edit verified", title: "Imported log"),
+            Event(3, "15:11", .answer, "I’m checking the buoy label against the legend."),
+            Event(4, "15:11", .tool, "Edit reserved · buoy label"),
+            Event(5, "15:18", .owner, "Leave the buoy alone. Can you shorten the pier label?"),
+            Event(6, "15:18", .tool, "Edit reserved · pier label"),
+            Event(7, "15:18", .tool, "Conflict · another writer revised the pier label"),
+            Event(8, "15:19", .answer, "The **pier** label changed before the edit. I made no change to it. The earlier buoy edit still has no result.")
+        ], facts: [
+            1: .turn(.interrupted), 4: .reserved(.edit, .unresolved),
+            5: .turn(.completed), 6: .reserved(.edit, .pending),
+            7: .result(call: 6, tool: .edit, outcome: .unchanged, detail: "Conflict · source revision changed")
+        ], anchor: 8, interim: [3])
+    ] }
 }
