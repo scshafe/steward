@@ -77,7 +77,9 @@ export function journal(dir, stream, create = false, witnessDir, origin = null, 
       }
     }
     if (create) closeSync(openSync(path, 'wx', 0o600));
-    db = new DatabaseSync(path, { readOnly: inspect });
+    // Allow a short overlapping reader to finish before the atomic two-file
+    // commit. Wait on the lock only; never run the operation a second time.
+    db = new DatabaseSync(path, { readOnly: inspect, timeout: 1500 });
     db.exec('PRAGMA synchronous=FULL; PRAGMA trusted_schema=OFF; PRAGMA foreign_keys=ON');
     if (witnessDir) {
       check(witness !== path);

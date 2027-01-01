@@ -1,8 +1,8 @@
 # Steward for Mac · development rehearsal
 
 **Native SwiftUI + AppKit. The supplied preview is fictional and in memory.**
-It opens in the single-conversation window. Choose **Enable composing**, send
-an invented message with ⌘Return, type a second draft, then click **Disconnect**.
+It opens in the single-conversation window. Send an invented message with
+**Send** or ⌘Return, type a second draft, then click **Disconnect**.
 The window should reconnect read-only, recover one sample answer and retain
 the draft. Switch with ⌘1/2/3. **Development lab** opens the older rehearsal;
 returning starts a fresh preview. Neither preview uses SSH, Keychain or Pi.

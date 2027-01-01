@@ -82,8 +82,12 @@ UUID, `action` and `after` (contiguous sequence applied on this channel).
 - `read` may also contain `lookup`: `{id,epoch,base,digest}`. The digest is
   standard padded base64 SHA-256 of the exact UTF-8 owner text. No submission
   text or capability acquisition on a read.
-- `claim` requires an explicit gesture at the current head. The lease belongs
-  to that socket alone. A reconnect always starts with `read`.
+- `claim` is the first step of **Send** (or ⌘Return) when the current
+  connection lacks a composing lease. No separate toggle. Only the same
+  uninterrupted connection, draft revision, epoch and head may proceed to
+  `submit`, once. The lease ends on submission or disconnect; another
+  client can claim when idle. A reconnect always starts with `read`.
+  It never claims.
 - `submit` includes `lookup` and `text`. `base` equals `after`. Save A's
   identity and retire A before sending once. B is independent. A missing
   receipt remains uncertain. Only a definitive rejection can offer recovery
@@ -106,10 +110,18 @@ notice position even across restarts during pagination (bookmark version 2
 or 3, as described below).
 It retires the lookup only after verifying the matching owner bytes, activity
 and interruption notice. It keeps the second draft and anchor and requires a
-new composing gesture. Older clients cannot read the new receipt or a partial
+fresh Send gesture. Older clients cannot read the new receipt or a partial
 verification. Update the enrolled reader first. After verification, version 1
 fields have no pending or restorable request. Downgrading and resaving can
 lose the optional local interruption indicator but not the journal notice.
+
+The reader also understands two narrowly bounded legacy interruption receipts
+without `settledThrough`. For `phase: "compaction"` the exact owner row is
+followed by `Compacting context` and a compaction-specific terminal notice.
+For `phase: "dispatch"` only the owner and the pre-dispatch notice are allowed.
+Both require the authenticated lookup and exact endpoint. They retain bookmark
+versions 4 and 5 respectively, including after validation, until a new send.
+An idle status, a missing result or text alone cannot establish either outcome.
 
 ### Optional execution evidence
 

@@ -15,6 +15,47 @@ import { verifyPeer } from '../src/desktop/transport.mjs';
 
 const marker = '0'.repeat(64) + ':a';
 
+test('a short concurrent receipt read does not interrupt the first event commit', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'fictional-read-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const stream = uuid(), main = join(dir, 'primary'), witness = join(dir, 'guard');
+  const store = journal(main, stream, true, witness);
+  store.bind(marker);
+  const id = uuid();
+  assert(store.decide(id, 1, 0, 'Kite', true));
+  const reader = spawn(process.execPath, ['--input-type=module', '-e', `
+    import { DatabaseSync } from 'node:sqlite';
+    const db = new DatabaseSync(process.argv[1], { readOnly: true });
+    db.prepare('ATTACH DATABASE ? AS witness').run(process.argv[2]);
+    db.exec('BEGIN; SELECT * FROM decisions JOIN witness.receipts USING(id)');
+    process.stdout.write('ready');
+    process.stdin.once('data', () => setTimeout(() => {
+      db.exec('COMMIT');
+      db.close();
+    }, 100));
+  `, ...[main, witness].map(d => join(d, 'conversation.sqlite'))], { env: {} });
+  const done = once(reader, 'exit');
+  try {
+    const ready = await Promise.race([once(reader.stdout, 'data'), done]);
+    assert.equal(String(ready[0]), 'ready');
+    reader.stdin.end('release shortly');
+    store.event(id, 'notice', 'Compacting context');
+    assert.equal((await done)[0], 0);
+    assert.deepEqual(store.page(1).rows.map(r => r.body), ['Compacting context']);
+    store.event(id, 'answer', 'Ready');
+    store.finish(id, marker + 'b');
+    store.close(true);
+  } catch (error) {
+    reader.kill();
+    store.close(false);
+    throw error;
+  }
+  const next = journal(main, stream, false, witness);
+  assert.equal(next.head(), 3);
+  assert(!next.held);
+  next.close(true);
+});
+
 test('a separately held watermark catches restoration of an older clean journal and lost refusals', t => {
   const dir = mkdtempSync(join(tmpdir(), 'fictional-binding-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -157,6 +198,23 @@ test('a lost reply and competing reader cannot repeat an admission; a client swa
   assert.equal(next.page(1, lookup).receipt.status, 'completed');
   assert.equal(next.epoch, 2);
   next.close(true);
+});
+
+test('a single submission releases the lease while the same reader stays connected', t => {
+  const { store, host, client, calls, push, q, lookup, command } = fixture(t);
+  const other = host.connect();
+  assert(client.request(q('claim')).composing);
+  const admitted = client.request(command);
+  assert(!admitted.composing && !admitted.mayClaim);
+  assert(!other.request(q('claim', 1)).composing);
+  push({ action: 'event', id: lookup.id, kind: 'answer', body: 'Done' });
+  push({ action: 'complete', id: lookup.id, checkpoint: marker + 'b' });
+  assert(client.request(q('read', 1, { lookup })).mayClaim);
+  assert.throws(() => client.request(command));
+  assert(other.request(q('claim', 2)).composing);
+  assert.equal(client.request(q('read', 2, { lookup })).receipt.status, 'completed');
+  assert.equal(calls.length, 2);
+  store.close(host.clean());
 });
 
 test('expired composing grant records a permanent refusal; expiry of read grant discloses nothing', t => {
