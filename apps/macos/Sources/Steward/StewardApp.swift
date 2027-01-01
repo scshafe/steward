@@ -8,7 +8,7 @@ struct StewardApp: App {
     @State private var searchRequest = 0
     @State private var composeRequest = 0
     @State private var demo = false
-    @State private var mode: Mode = .split
+    @AppStorage(DevelopmentLaunch.preview ? "preview.mode" : ReadingPreferences.mode) private var mode: Mode = .chat
 
     var body: some Scene {
         Window("Steward", id: "desk") {
@@ -43,17 +43,17 @@ struct StewardApp: App {
                 Button("Find Session") { searchRequest += 1 }.keyboardShortcut("f").disabled(!demo)
                 Button("Focus Composer") { composeRequest += 1 }.keyboardShortcut("l")
                 if demo {
-                Button("Previous Session") { desk.select(desk.selected - 1) }
-                    .disabled(desk.selected == 0).keyboardShortcut("[")
-                Button("Next Session") { desk.select(desk.selected + 1) }
-                    .disabled(desk.selected == desk.sessions.count - 1).keyboardShortcut("]")
-                Divider()
-                Button("Previous Event") { desk.sessions[desk.selected].move(by: -1) }
-                    .keyboardShortcut(.upArrow, modifiers: [.option, .command])
-                Button("Next Event") { desk.sessions[desk.selected].move(by: 1) }
-                    .keyboardShortcut(.downArrow, modifiers: [.option, .command])
-                Button("Jump to Latest") { desk.sessions[desk.selected].move(by: desk.sessions[desk.selected].events.count) }
-                    .keyboardShortcut("j")
+                    Button("Previous Session") { desk.select(desk.selected - 1) }
+                        .disabled(desk.selected == 0).keyboardShortcut("[")
+                    Button("Next Session") { desk.select(desk.selected + 1) }
+                        .disabled(desk.selected == desk.sessions.count - 1).keyboardShortcut("]")
+                    Divider()
+                    Button("Previous Event") { desk.sessions[desk.selected].move(by: -1) }
+                        .keyboardShortcut(.upArrow, modifiers: [.option, .command])
+                    Button("Next Event") { desk.sessions[desk.selected].move(by: 1) }
+                        .keyboardShortcut(.downArrow, modifiers: [.option, .command])
+                    Button("Jump to Latest") { desk.sessions[desk.selected].move(by: desk.sessions[desk.selected].events.count) }
+                        .keyboardShortcut("j")
                 }
             }
         }

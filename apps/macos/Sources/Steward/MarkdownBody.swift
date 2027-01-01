@@ -22,10 +22,10 @@ struct CopyButton: View {
         }
         .buttonStyle(.plain).help("Copy source").accessibilityLabel(copied ? "Copied" : "Copy source")
         .task(id: copied) {
-            if copied {
-                try? await Task.sleep(for: .seconds(1.5))
-                copied = false
-            }
+            guard copied else { return }
+            do { try await Task.sleep(for: .seconds(1.5)) } catch { return }
+            guard !Task.isCancelled else { return }
+            copied = false
         }
     }
 }
@@ -41,15 +41,15 @@ struct MarkdownBody: View {
                 switch blocks[index] {
                 case let .heading(level, text):
                     inline(text)
-                        .font(.system(size: size + (level == 1 ? 10 : 3), weight: .semibold,
-                                      design: level == 1 ? .serif : .default))
+                        .font(.system(size: size + (level == 1 ? 9 : level == 2 ? 5 : 2), weight: .semibold))
+                        .padding(.top, index == 0 ? 0 : 6)
                         .accessibilityAddTraits(.isHeader)
                 case let .paragraph(text):
                     inline(text).lineSpacing(4)
                 case let .item(marker, text):
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Text(marker).monospacedDigit().foregroundStyle(Color.tide).frame(minWidth: 16)
-                        inline(text)
+                        inline(text).lineSpacing(3)
                     }
                 case let .code(language, body):
                     CodeBlock(language: language, source: body, size: size, copy: { copyCode(index) })
@@ -61,10 +61,8 @@ struct MarkdownBody: View {
         .font(.system(size: size)).textSelection(.enabled)
     }
 
-    private func inline(_ text: String) -> Text {
-        let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-        guard let styled = try? AttributedString(markdown: text, options: options) else { return Text(verbatim: text) }
-        return Text(styled)
+    private func inline(_ text: String) -> some View {
+        InlineMarkdown(source: text).equatable()
     }
 
     private func table(_ rows: [[String]]) -> some View {
@@ -84,26 +82,52 @@ struct MarkdownBody: View {
     }
 }
 
+// Only the display leaves skip redundant parsing. Copy callbacks always come
+// from the latest render and still have to resolve a current disclosure.
+private struct InlineMarkdown: View, Equatable {
+    let source: String
+
+    var body: some View {
+        let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+        guard var styled = try? AttributedString(markdown: source, options: options) else { return Text(verbatim: source) }
+        styled.link = nil
+        return Text(styled)
+    }
+}
+
 private struct CodeBlock: View {
     let language: String
     let source: String
     let size: CGFloat
     let copy: () -> String?
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Text(language.isEmpty ? "CODE" : language.uppercased()).font(.caption.bold()).tracking(1)
+                Text(verbatim: language.isEmpty ? "CODE" : language.uppercased())
+                    .font(.caption.bold()).tracking(1).lineLimit(1)
                 Spacer()
                 CopyButton(source: copy)
             }.foregroundStyle(.secondary).padding(.horizontal, 14).padding(.vertical, 9)
             Divider()
             ScrollView(.horizontal) {
-                Text(styled).font(.system(size: size - 2, design: .monospaced))
-                    .lineSpacing(4).fixedSize().padding(14)
+                CodeText(language: language, source: source, dark: scheme == .dark, highContrast: contrast == .increased)
+                    .equatable().font(.system(size: max(13, size - 2), design: .monospaced))
+                    .lineSpacing(4).fixedSize().textSelection(.enabled).padding(14)
             }
         }.background(.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 12))
+    }
+}
+
+private struct CodeText: View, Equatable {
+    let language, source: String
+    let dark, highContrast: Bool
+
+    var body: some View {
+        if highContrast { Text(verbatim: source) }
+        else { Text(styled) }
     }
 
     private var styled: AttributedString {
@@ -112,10 +136,10 @@ private struct CodeBlock: View {
             var fragment = AttributedString(token.text)
             switch token.style {
             case .plain: break
-            case .keyword: fragment.foregroundColor = scheme == .dark ? Color.pink : Color.purple
+            case .keyword: fragment.foregroundColor = dark ? Color.pink : Color.purple
             case .comment: fragment.foregroundColor = Color.secondary
             case .number: fragment.foregroundColor = Color.blue
-            case .string: fragment.foregroundColor = scheme == .dark ? Color.orange : Color.brown
+            case .string: fragment.foregroundColor = dark ? Color.orange : Color.brown
             case .type: fragment.foregroundColor = Color.tide
             }
             text.append(fragment)

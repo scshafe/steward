@@ -58,6 +58,129 @@ final class DesktopEvidenceTests: XCTestCase {
         client.disconnect()
     }
 
+    func testReadingActionsRequireTheCurrentSourceAndEmptyDraftRevision() throws {
+        let client = try DesktopSession(stream: stream, checkpoint: nil) { self.saved = $0 }
+        let text = "**Cafe\u{301}**\n\nKeep the original Markdown."
+        let rows = [owner, row(2, "answer", text)]
+        try read(client, rows, head: 2, status: "idle", completed: 1)
+        let access = client.readingAccess
+        let entry = try XCTUnwrap(client.reading?.row(at: 2)?.entry)
+        XCTAssertEqual(client.source(for: entry, from: access), text)
+        let normalized = ReadingTranscript.Entry(2, .answer, text.precomposedStringWithCanonicalMapping)
+        XCTAssertNil(client.source(for: normalized, from: access))
+        XCTAssertFalse(try client.editAsDraft(normalized, from: access))
+        try client.edit("New work")
+        XCTAssertFalse(try client.editAsDraft(entry, from: access))
+        XCTAssertEqual(client.draft, "New work")
+        try client.edit("")
+        XCTAssertFalse(try client.editAsDraft(entry, from: access))
+        XCTAssertEqual(client.source(for: entry, from: access), text)
+        try client.pin(2)
+        client.disconnect()
+        XCTAssertNil(client.reading)
+        XCTAssertNil(client.source(for: entry, from: access))
+        try read(client, [owner], head: 2, status: "idle", completed: 1)
+        XCTAssertNil(client.reading)
+        XCTAssertFalse(client.readingAccess.canEdit)
+        try read(client, [rows[1]], head: 2, status: "idle", completed: 1)
+        XCTAssertEqual(client.timelineAnchor, 2)
+        XCTAssertNil(client.source(for: entry, from: access))
+        XCTAssertFalse(try client.editAsDraft(entry, from: access))
+        let fresh = client.readingAccess
+        XCTAssertTrue(try client.editAsDraft(entry, from: fresh))
+        XCTAssertEqual(Array(client.draft.utf8), Array(text.utf8))
+        XCTAssertFalse(client.composing)
+        XCTAssertNil(client.outcome)
+        let viewer = try open()
+        try read(viewer, rows, head: 2, status: "idle", completed: 1)
+        XCTAssertNil(viewer.source(for: entry, from: fresh))
+        XCTAssertEqual(viewer.source(for: entry, from: viewer.readingAccess), text)
+        XCTAssertFalse(try viewer.editAsDraft(entry, from: viewer.readingAccess))
+    }
+
+    func testControllerLossWithoutNewRowsWithdrawsStaleInspection() throws {
+        let client = try open()
+        try read(client, [owner, tool(2, 2, "edit", "reserved")], head: 2)
+        let access = client.readingAccess
+        let pending = try XCTUnwrap(client.reading?.row(at: 2)?.entry)
+        XCTAssertEqual(pending.evidence, .reserved(.edit, .pending))
+        try read(client, [], head: 2)
+        XCTAssertTrue(client.isCurrent(access))
+        try read(client, [], head: 2, status: "held")
+        XCTAssertFalse(client.isCurrent(access))
+        XCTAssertNil(client.source(for: pending, from: access))
+        let held = try XCTUnwrap(client.reading)
+        XCTAssertEqual(held.attention.map(\.id), [1, 2])
+        XCTAssertEqual(held.row(at: 1)?.entry.evidence, .turn(.unresolved))
+        XCTAssertEqual(held.row(at: 2)?.entry.evidence, .reserved(.edit, .unresolved))
+        XCTAssertNil(client.source(for: pending, from: client.readingAccess))
+        XCTAssertNil(client.sendIntent)
+    }
+
+    func testAdmissionBeforeOwnerKeepsBothDraftsAndPinsTheReceiptUntilVerified() throws {
+        for typed in [false, true] {
+            let host = DesktopSession.Preview(simulatedReceipts: typed)
+            var disk: Data?
+            func open() throws -> DesktopSession {
+                try DesktopSession(stream: host.stream, checkpoint: disk) { disk = $0 }
+            }
+            var client = try open()
+            for action in [DesktopSession.Action.read, .claim] {
+                try client.receive(host.exchange(client.begin(action)))
+            }
+            try client.pin(1)
+            try client.edit("Cafe\u{301}")
+            _ = try host.exchange(client.begin(.submit))
+            try client.edit("Next")
+            client.disconnect()
+            host.disconnect()
+            client = try open()
+            let sample = try XCTUnwrap(JSONSerialization.jsonObject(with: host.exchange(client.begin(.read))) as? Object)
+            let rows = try XCTUnwrap(sample["rows"] as? [Object])
+            client.disconnect()
+            func page(_ slice: ArraySlice<Object>, status: String? = "accepted", strip: Bool = false) throws {
+                let request = try XCTUnwrap(JSONSerialization.jsonObject(with: client.begin(.read)) as? Object)
+                var reply = sample
+                var key = try XCTUnwrap(request["lookup"] as? Object)
+                key["status"] = status
+                reply["request"] = request["request"]
+                reply["receipt"] = status == nil ? nil : key
+                reply["rows"] = Array(slice)
+                if strip { reply["settledThrough"] = nil }
+                try client.receive(JSONSerialization.data(withJSONObject: reply))
+            }
+            try page(rows.prefix(2))
+            let pinned = try XCTUnwrap(disk)
+            let bookmark = try XCTUnwrap(JSONSerialization.jsonObject(with: pinned) as? Object)
+            XCTAssertEqual(bookmark["version"] as? Int, 6)
+            XCTAssertEqual(Array(try XCTUnwrap(bookmark["original"] as? String).utf8), Array("Cafe\u{301}".utf8))
+            client = try open()
+            XCTAssertEqual(client.outcome, .unknown)
+            XCTAssertFalse(client.canRestore)
+            XCTAssertThrowsError(try page(rows.prefix(2), status: nil))
+            XCTAssertThrowsError(try page(rows.prefix(2), status: "rejected"))
+            if typed { XCTAssertThrowsError(try page(rows.prefix(2), strip: true)) }
+            try page(rows.prefix(2))
+            var changed = rows
+            changed[2]["body"] = "Café"
+            XCTAssertThrowsError(try page(changed.dropFirst(2)))
+            XCTAssertEqual(disk, pinned)
+            XCTAssertNil(client.reading)
+            client = try open()
+            try page(rows.prefix(2))
+            try page(rows.dropFirst(2))
+            XCTAssertEqual(client.outcome, .accepted)
+            XCTAssertEqual(client.anchor, 1)
+            XCTAssertEqual(client.draft, "Next")
+            XCTAssertNil(client.sendIntent)
+            let verified = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(disk)) as? Object)
+            XCTAssertEqual(verified["version"] as? Int, 1)
+            XCTAssertNil(verified["original"])
+            XCTAssertNotNil(verified["key"])
+            XCTAssertEqual(try open().outcome, .accepted)
+        }
+    }
+
     func testPartialCompletionKeepsLookupAndSecondDraftAcrossRestart() throws {
         for typed in [false, true] {
             saved = nil
@@ -91,9 +214,31 @@ final class DesktopEvidenceTests: XCTestCase {
                 response["receipt"] = receipt == nil ? nil : lookup
                 response["request"] = query["request"]
                 response["rows"] = Array(slice)
+                if receipt == "accepted" {
+                    response["status"] = "running"
+                    response["head"] = 4
+                    response["mayClaim"] = false
+                    if typed { response["settledThrough"] = 0 }
+                }
                 if downgrade { response["settledThrough"] = nil }
                 try client.receive(JSONSerialization.data(withJSONObject: response))
             }
+            let initial = saved
+            try page(rows.prefix(2), receipt: "accepted")
+            client = try reader()
+            try page(rows.prefix(2))
+            let promoted = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(saved)) as? Object)
+            XCTAssertEqual(promoted["version"] as? Int, 3)
+            XCTAssertEqual(promoted["original"] as? String, "Fold")
+            XCTAssertNil(promoted["admitting"])
+            client = try reader()
+            XCTAssertThrowsError(try page(rows.prefix(2), receipt: "accepted"))
+            try page(rows[...])
+            XCTAssertEqual(client.outcome, .completed)
+            XCTAssertEqual(client.draft, "Next")
+            XCTAssertEqual(client.anchor, 1)
+            saved = initial
+            client = try reader()
             try page(rows.prefix(2))
             XCTAssertEqual(client.outcome, .unknown)
             XCTAssertFalse(client.visible)
@@ -134,10 +279,16 @@ final class DesktopEvidenceTests: XCTestCase {
         let stop = row(2, "notice", DesktopLedger.emptyStop, ["turn": 1, "outcome": "noReply"])
         try read(client, [owner, stop], head: 2, status: "held")
         XCTAssertEqual(client.timeline.map(\.seq), [1])
+        XCTAssertEqual(client.reading?.entries.map(\.role), [.owner])
         XCTAssertEqual(client.activity(for: client.rows[0])?.title, "Turn unresolved")
         client.disconnect()
         try read(client, [owner, stop], head: 2)
+        let before = client.readingAccess
         try read(client, [], head: 2, status: "idle", completed: 1)
+        XCTAssertFalse(client.isCurrent(before))
+        XCTAssertEqual(client.reading?.rows.map(\.entry.role), [.owner, .notice])
+        XCTAssertEqual(client.reading?.row(at: 1)?.entry.evidence, .turn(.emptyStop))
+        XCTAssertEqual(client.reading?.row(at: 2)?.entry.source, DesktopLedger.emptyStop)
         XCTAssertEqual(client.timeline.map(\.kind), [.owner, .notice])
         XCTAssertEqual(client.activity(for: client.rows[0])?.title, "Stopped without a text reply")
         client.disconnect()
@@ -167,6 +318,112 @@ final class DesktopEvidenceTests: XCTestCase {
             XCTAssertEqual(try open().receiptTitle, client.receiptTitle)
             XCTAssertEqual(client.draft, "Second draft")
         }
+    }
+
+    func testLegacyInterimReplyAndUnconfirmedEditDoNotMakeACompletedTurn() throws {
+        try loseSubmit()
+        let client = try open()
+        let prefix = [row(1, "owner", "Check sample"), row(2, "answer", "Checking the kite."),
+                      row(3, "tool", "edit · started")]
+        let stop = row(4, "notice", "Interrupted before a final reply. The last edit is unconfirmed.")
+        let next = row(5, "owner", "Another kite")
+        for tail in [[], [stop], [stop, next, row(6, "answer", "The sail held.")]] {
+            let history = prefix + tail
+            XCTAssertThrowsError(try read(client, history, head: history.count, status: "idle",
+                                          completed: nil, receipt: "completed"))
+            XCTAssertNil(client.reading)
+            XCTAssertEqual(client.outcome, .unknown)
+            XCTAssertEqual(client.draft, "Second draft")
+        }
+        try read(client, prefix + [row(4, "tool", "edit · finished"), row(5, "answer", "Done.")],
+                 head: 5, status: "idle", completed: nil, receipt: "completed")
+        XCTAssertEqual(client.outcome, .completed)
+        XCTAssertNil(client.reading?.row(at: 4)?.entry.evidence)
+    }
+
+    func testFinalAnswerCanPrecedeSuccessfulCompactionAcrossPages() throws {
+        for typed in [false, true] {
+            try loseSubmit()
+            let first = typed ? owner : row(1, "owner", "Check sample")
+            let watermark = typed ? 1 : nil
+            let reply = [first, row(2, "answer", "The sail held.")]
+            let started = row(3, "notice", "Compacting context")
+            let finished = row(4, "notice", "Context compacted")
+            let client = try open()
+            for tail in [[started], [started, row(4, "notice", "Interrupted · inspect before continuing")],
+                         [row(3, "notice", "Context compacted")]] {
+                XCTAssertThrowsError(try read(client, reply + tail, head: 2 + tail.count, status: "idle",
+                                              completed: watermark, receipt: "completed"))
+                XCTAssertEqual(client.outcome, .unknown)
+            }
+            try read(client, reply + [started], head: 4, status: "idle", completed: watermark, receipt: "completed")
+            XCTAssertFalse(client.visible)
+            XCTAssertEqual(client.outcome, .unknown)
+            let reopened = try open()
+            try read(reopened, reply + [started], head: 4, status: "idle", completed: watermark, receipt: "completed")
+            try read(reopened, [finished], head: 4, status: "idle", completed: watermark, receipt: "completed")
+            XCTAssertEqual(reopened.outcome, .completed)
+            XCTAssertEqual(reopened.draft, "Second draft")
+            XCTAssertEqual(reopened.reading?.entries.map(\.role), [.owner, .answer, .notice, .notice])
+            XCTAssertEqual(reopened.reading?.row(at: 1)?.entry.evidence, typed ? .turn(.completed) : nil)
+            XCTAssertEqual(try open().outcome, .completed)
+        }
+    }
+
+    func testRecordedInterruptionWaitsForTheNextOwnerAcrossRestart() throws {
+        try loseSubmit()
+        let prefix = [row(1, "owner", "Check sample"), row(2, "tool", "read · started"),
+                      row(3, "tool", "read · finished"), row(4, "notice", DesktopLedger.interruption)]
+        let initial = saved
+        func interrupted(_ client: DesktopSession, _ rows: [Object]) throws {
+            try read(client, rows, head: 6, status: "idle", completed: nil, receipt: "interrupted", end: 4, epoch: 2)
+        }
+        for kind in ["answer", "tool"] {
+            let client = try open()
+            XCTAssertThrowsError(try interrupted(client, prefix + [row(5, kind, "Still working")]))
+            XCTAssertEqual(saved, initial)
+            XCTAssertNil(client.reading)
+            guard saved == initial else { return }
+        }
+        try interrupted(open(), prefix)
+        let pinned = try XCTUnwrap(saved)
+        let bookmark = try XCTUnwrap(JSONSerialization.jsonObject(with: pinned) as? Object)
+        XCTAssertEqual(bookmark["original"] as? String, "Check sample")
+        XCTAssertNotNil(bookmark["key"])
+        XCTAssertNotNil(bookmark["checking"])
+        for kind in ["answer", "tool"] {
+            let client = try open()
+            try interrupted(client, prefix)
+            XCTAssertEqual(client.outcome, .unknown)
+            XCTAssertThrowsError(try interrupted(client, [row(5, kind, "Still working")]))
+            XCTAssertEqual(saved, pinned)
+            XCTAssertNil(client.reading)
+            XCTAssertEqual(client.draft, "Second draft")
+        }
+        let client = try open()
+        try interrupted(client, prefix)
+        try interrupted(client, [row(5, "owner", "Next question"), row(6, "answer", "Another reply")])
+        XCTAssertEqual(client.outcome, .interrupted)
+        XCTAssertEqual(client.reading?.row(at: 1)?.entry.evidence, .turn(.interrupted))
+        XCTAssertEqual(client.draft, "Second draft")
+        let settled = try open()
+        try read(settled, prefix, head: 6, status: "idle", completed: nil, epoch: 2)
+        XCTAssertThrowsError(try read(settled, [row(5, "answer", "Contradiction")],
+                                      head: 6, status: "idle", completed: nil, epoch: 2))
+        XCTAssertNil(settled.reading)
+    }
+
+    func testSettledCheckAfterInterimReplyStillNeedsAFinalAnswer() throws {
+        let client = try open()
+        let prefix = [owner, row(2, "answer", "Checking the kite."), tool(3, 3, "bash", "reserved"),
+                      tool(4, 3, "bash", "syntaxPassed")]
+        try read(client, prefix, head: 4)
+        XCTAssertEqual(client.reading?.row(at: 3)?.status?.tone, .success)
+        XCTAssertThrowsError(try read(client, [], head: 4, status: "idle", completed: 1))
+        XCTAssertNil(client.reading)
+        try read(client, prefix, head: 5, status: "idle", completed: 1)
+        try read(client, [row(5, "answer", "Syntax checked.")], head: 5, status: "idle", completed: 1)
+        XCTAssertEqual(client.reading?.row(at: 1)?.entry.evidence, .turn(.completed))
     }
 
     func testSignedInterruptionDoesNotBecomeCompletionWhenTheNextTurnSettles() throws {
@@ -219,7 +476,17 @@ final class DesktopEvidenceTests: XCTestCase {
         XCTAssertNil(client.activity(for: client.rows[2]))
         XCTAssertNil(client.activity(for: client.rows[4]))
         XCTAssertEqual(client.activity(for: client.rows[0])?.title, "Turn admitted")
+        let access = client.readingAccess
+        let result = try XCTUnwrap(client.reading?.receipt(for: 5)?.result)
+        XCTAssertEqual(result.id, 4)
+        XCTAssertEqual(client.source(for: result, from: access), "Legacy activity")
+        XCTAssertEqual(client.reading?.row(at: 4)?.id, 2)
         try read(client, [], head: 5, status: "idle", completed: 1)
+        XCTAssertNil(client.source(for: result, from: access))
+        XCTAssertEqual(client.reading?.row(at: 1)?.entry.evidence, .turn(.completed))
+        XCTAssertEqual(client.reading?.attention.map(\.id), [2])
+        XCTAssertEqual(client.reading?.receipt(for: 5)?.status?.tone, .failure)
+        XCTAssertEqual(client.reading?.receipt(for: 5)?.status?.detail, check.detail)
         XCTAssertEqual(client.activity(for: client.rows[0])?.title, "Conversation completed")
         XCTAssertEqual(client.activity(for: client.rows[1]), check)
         try client.pin(4)
@@ -239,6 +506,7 @@ final class DesktopEvidenceTests: XCTestCase {
         for hidden in ["Check sample", "testsFailed", "durationMs", "Legacy activity"] { XCTAssertFalse(bookmark.contains(hidden)) }
         XCTAssertThrowsError(try read(reopened, [], head: 5, status: "running", completed: 0))
         XCTAssertTrue(reopened.rows.isEmpty)
+        XCTAssertNil(reopened.reading)
     }
 
     func testLostControllerKeepsVerifiedEditAndUnresolvedReservationSeparate() throws {
@@ -268,6 +536,10 @@ final class DesktopEvidenceTests: XCTestCase {
                        ["Turn admitted", "Syntax check failed", "Syntax check passed", "Test runner exited successfully", "Check result recorded"])
         XCTAssertTrue(try XCTUnwrap(client.activity(for: client.rows[1])).detail.contains("line 7"))
         XCTAssertEqual(client.activity(for: client.rows[5])?.tone, .neutral)
+        let runner = try XCTUnwrap(client.reading?.row(at: 7))
+        XCTAssertEqual(runner.id, 6)
+        XCTAssertEqual(runner.status?.tone, .neutral)
+        XCTAssertTrue(try XCTUnwrap(runner.status).detail.contains("counts unavailable"))
     }
 
     func testLegacyAndSeededClaimsHaveNoAuthorityAndSnapshotCannotImportUnsignedEvidence() throws {

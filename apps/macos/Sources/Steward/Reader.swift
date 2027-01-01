@@ -6,93 +6,73 @@ struct Reader: View {
     let style: ReadingStyle
     let composeRequest: Int
     @FocusState private var composing: Bool
-    @Environment(\.colorScheme) private var systemScheme
 
-    private var terminal: Bool { session.mode == .terminal }
-    private var terminalScheme: ColorScheme {
-        switch style.palette {
-        case .system: return systemScheme
-        case .graphite: return .dark
-        case .paper: return .light
-        }
-    }
+    // This reader hosts only fictional sessions, including the lab. Scope
+    // descendant AppStorage (notably the split divider) to those sessions.
+    private static let sampleStore = UserDefaults(suiteName: "Steward.FictionalReading")
 
     var body: some View {
-        HSplitView {
-            VStack(spacing: 0) {
-                if let exercise = session.exercise {
-                    LabBar(session: $session, exercise: exercise)
-                    Divider()
+        if let store = Self.sampleStore {
+            sampleReader.defaultAppStorage(store)
+        } else {
+            ContentUnavailableView("Sample preferences unavailable", systemImage: "slider.horizontal.3")
+        }
+    }
+
+    private var sampleReader: some View {
+        let snapshot = session
+        let mapID = snapshot.events.first(where: \.hasMap)?.id
+        return VStack(spacing: 0) {
+            if let exercise = session.exercise {
+                LabBar(session: $session, exercise: exercise, identity: snapshot.readingIdentity)
+                Divider()
+            }
+            TranscriptSurface(identity: snapshot.readingIdentity, transcript: snapshot.readingTranscript,
+                              mode: snapshot.mode, anchor: snapshot.anchor, sample: true, style: style,
+                              resolve: { session.readingEvent($0, from: snapshot)?.source },
+                              pin: { entry in
+                if let event = session.readingEvent(entry, from: snapshot) { session.anchor = event.id }
+            }, edit: editor(from: snapshot), attachment: { entry, mode in
+                if entry.id == mapID {
+                    if mode == .terminal {
+                        Text(verbatim: "[\(session.route.rawValue)] \(session.route.stops) · \(session.route.timing)")
+                            .foregroundStyle(.secondary)
+                    } else {
+                        WalkCard(route: Binding(get: { snapshot.route }, set: { route in
+                            if session.readingEvent(entry, from: snapshot) != nil { session.route = route }
+                        })).padding(.top, 4)
+                    }
                 }
-                if session.exercise?.hidden == true {
-                    VStack(spacing: 8) {
-                        Image(systemName: "eye.slash").font(.title)
-                        Text("History hidden").font(.headline)
-                        Text("Your draft is still editable.").foregroundStyle(.secondary)
-                    }.frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else {
-                    transcript
-                }
+            }, composer: {
                 Composer(session: $session, style: style, focus: $composing)
-            }
-            .frame(minWidth: 406, maxWidth: .infinity, maxHeight: .infinity)
-            .background(Color.paper)
-            .environment(\.colorScheme, terminal ? terminalScheme : systemScheme)
-            if session.mode == .split {
-                ExecutionFeed(session: $session, mono: style.mono)
-                    .frame(minWidth: 248, idealWidth: 316, maxWidth: 450, maxHeight: .infinity)
-                    .background(Color.paper)
-                    .environment(\.colorScheme, terminalScheme)
-            }
+            })
         }
-        .onChange(of: composeRequest) { session.preview = false; composing = true }
+        .onChange(of: composeRequest) {
+            guard session.acceptsEditor(snapshot) else { return }
+            session.preview = false
+            composing = true
+        }
     }
 
-    // Keep the scroll target layout alive across mode changes. All three
-    // projections use the same event identity, including collapsed tools.
-    private var transcript: some View {
-        let displayed = session.events
-        return ScrollView {
-            LazyVStack(alignment: .leading, spacing: terminal ? 12 : 16) {
-                ForEach(displayed) { event in
-                    Group {
-                        if terminal {
-                            TerminalRow(event: event, session: $session, mono: style.mono)
-                        } else {
-                            ChatRow(event: event, session: $session, size: style.size, edit: beginDraft)
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .id(event.id)
-                    .contextMenu {
-                        Button("Copy source") { if let source = session.source(for: event) { copyText(source) } }
-                        if event.kind != .tool {
-                            Button("Edit as new draft") { beginDraft(event, false) }.disabled(!session.draft.isEmpty)
-                        }
-                    }
-                }
-            }
-            .scrollTargetLayout()
-            .frame(maxWidth: terminal ? .infinity : style.width)
-            .padding(.horizontal, terminal ? 16 : 26).padding(.vertical, terminal ? 16 : 24)
-            .frame(maxWidth: .infinity)
+    private func editor(from snapshot: Conversation) -> ((ReadingTranscript.Entry, Bool) -> Void)? {
+        guard snapshot.draft.isEmpty else { return nil }
+        return { entry, reply in
+            guard session.acceptsEditor(snapshot), let event = session.readingEvent(entry, from: snapshot),
+                  session.startDraft(from: event, reply: reply) else { return }
+            composing = true
         }
-        .scrollPosition(id: Binding<Int?>(get: { session.anchor }, set: { id in
-            if let id, let event = displayed.first(where: { $0.id == id }), session.source(for: event) != nil {
-                session.anchor = id
-            }
-        }), anchor: .top)
-        .accessibilityLabel(terminal ? "Terminal transcript, not a shell" : "Conversation")
-    }
-
-    private func beginDraft(_ event: StewardCore.Event, _ reply: Bool) {
-        if session.startDraft(from: event, reply: reply) { composing = true }
     }
 }
 
 private struct LabBar: View {
     @Binding var session: Conversation
     let exercise: DevelopmentExercise
+    let identity: UUID
+
+    private func simulate(_ action: DevelopmentExercise.Action) {
+        guard session.readingIdentity == identity else { return }
+        session.simulate(action, from: exercise)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -102,17 +82,17 @@ private struct LabBar: View {
                 Spacer()
                 Menu("Simulate") {
                     Button(exercise.offline ? "Reconnect now" : "Lose connection for 8 seconds") {
-                        session.simulate(exercise.offline ? .reconnect : .interrupt, from: exercise)
+                        simulate(exercise.offline ? .reconnect : .interrupt)
                     }
                     Button(exercise.dropNextAck ? "Keep next acknowledgement" : "Drop next acknowledgement") {
-                        session.simulate(.dropNextAck, from: exercise)
+                        simulate(.dropNextAck)
                     }
                     Button(exercise.rejectNext ? "Allow next admission" : "Reject next admission") {
-                        session.simulate(.rejectNext, from: exercise)
+                        simulate(.rejectNext)
                     }
-                    Button("Reload reader from memory") { session.simulate(.reloadReader, from: exercise) }
+                    Button("Reload reader from memory") { simulate(.reloadReader) }
                     Button(exercise.historyWithheld ? "Restore sample history access" : "Withhold history") {
-                        session.simulate(.toggleHistory, from: exercise)
+                        simulate(.toggleHistory)
                     }
                 }.fixedSize().disabled(exercise.stopped)
             }
@@ -121,10 +101,11 @@ private struct LabBar: View {
                 Spacer()
                 Text("Event \(exercise.cursor) · \(exercise.confirmedRuns) confirmed").monospacedDigit()
             }.font(.caption).foregroundStyle(.secondary)
+            if exercise.hidden && !exercise.stopped { Text("History hidden · your draft is still editable").font(.callout) }
             if exercise.dropNextAck { Text("Next acknowledgement will be lost").font(.caption.bold()) }
             if exercise.rejectNext { Text("Next submission will be refused").font(.caption.bold()) }
             if let id = exercise.recoverable {
-                Button("Restore rejected text as a new draft") { session.simulate(.recover(id), from: exercise) }
+                Button("Restore rejected text as a new draft") { simulate(.recover(id)) }
                     .disabled(!session.draft.isEmpty).controlSize(.small)
             }
         }.padding(.horizontal, 16).padding(.vertical, 10)
@@ -136,6 +117,11 @@ private struct Composer: View {
     let style: ReadingStyle
     var focus: FocusState<Bool>.Binding
     @State private var info = false
+    @ScaledMetric(relativeTo: .body) private var scale: CGFloat = 1
+
+    private var editorFont: Font {
+        session.mode == .terminal ? .system(size: style.mono * scale, design: .monospaced) : .system(size: style.size * scale)
+    }
 
     var body: some View {
         let editor = session
@@ -152,16 +138,16 @@ private struct Composer: View {
                 }.frame(height: 108)
             } else {
                 TextEditor(text: Binding(get: { session.draft }, set: { session.updateDraft($0, from: editor) }))
-                    .font(session.mode == .terminal ? .system(size: style.mono, design: .monospaced) : .system(size: 15))
+                    .font(editorFont)
                     .scrollContentBackground(.hidden)
                     .autocorrectionDisabled()
                     .focused(focus)
                     .accessibilityLabel("Fictional Markdown draft, Command Return to send demo")
-                    .frame(height: 48)
+                    .frame(height: max(54, 3 * style.size * scale))
                     .overlay(alignment: .topLeading) {
                         if session.draft.isEmpty {
                             Text(session.mode == .terminal ? "Write a message, not a shell command…" : "Write a message…")
-                                .font(.system(size: 15)).foregroundStyle(.secondary)
+                                .font(editorFont).foregroundStyle(.secondary)
                                 .padding(.leading, 6).allowsHitTesting(false).accessibilityHidden(true)
                         }
                     }

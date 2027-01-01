@@ -3,6 +3,39 @@ import Foundation
 @testable import StewardCore
 
 final class DesktopSessionTests: XCTestCase {
+    func testStreamingTextWaitsForTheTurnAtTheMovingHead() throws {
+        let stream = UUID()
+        let client = try DesktopSession(stream: stream, checkpoint: nil) { _ in }
+        func page(_ seq: Int, _ kind: String, _ body: String, head: Int, progress: String = "") throws {
+            let query = try XCTUnwrap(JSONSerialization.jsonObject(with: client.begin(.read)) as? [String: Any])
+            let reply: [String: Any] = [
+                "v": 1, "stream": stream.uuidString, "request": try XCTUnwrap(query["request"]),
+                "epoch": 1, "head": head, "status": progress.isEmpty ? "idle" : "running",
+                "progress": progress, "composing": false, "mayClaim": progress.isEmpty,
+                "rows": [["seq": seq, "kind": kind, "body": body]]
+            ]
+            try client.receive(JSONSerialization.data(withJSONObject: reply))
+        }
+        try client.edit("My draft")
+        try page(1, "owner", "First kite", head: 2)
+        XCTAssertFalse(client.visible)
+        XCTAssertNil(client.reading)
+        try page(2, "answer", "Fold the corners", head: 3, progress: "Checking the string…")
+        XCTAssertEqual(client.rows.last?.seq, 2)
+        XCTAssertTrue(client.behind)
+        XCTAssertTrue(client.progress.isEmpty)
+        XCTAssertNil(client.sendIntent)
+        let previous = client.readingAccess
+        let row = try XCTUnwrap(client.reading?.row(at: 2)?.entry)
+        try page(3, "owner", "Another kite", head: 3, progress: "Checking the string…")
+        XCTAssertNil(client.source(for: row, from: previous))
+        XCTAssertEqual(client.reading?.entries.map(\.id), [1, 2, 3])
+        XCTAssertEqual(client.progress, "Checking the string…")
+        XCTAssertEqual(client.draft, "My draft")
+        client.disconnect()
+        XCTAssertTrue(client.progress.isEmpty)
+    }
+
     func testSendGestureCannotFollowAnEditReconnectOrNewHead() throws {
         let host = DesktopSession.Preview()
         let client = try DesktopSession(stream: host.stream, checkpoint: nil) { _ in }
@@ -94,11 +127,11 @@ final class DesktopSessionTests: XCTestCase {
                 }
                 try client.receive(JSONSerialization.data(withJSONObject: reply))
             }
-            func prefix(_ owner: String = "A", _ start: String = "Compacting context") throws {
-                try page(1, "notice", "Seed")
-                try page(2, "answer", "Sample")
-                try page(3, "owner", owner)
-                if last == 5 { try page(4, "notice", start) }
+            func prefix(_ owner: String = "A", _ start: String = "Compacting context", later: Int = 0) throws {
+                try page(1, "notice", "Seed", later: later)
+                try page(2, "answer", "Sample", later: later)
+                try page(3, "owner", owner, later: later)
+                if last == 5 { try page(4, "notice", start, later: later) }
             }
             client = try open()
             XCTAssertThrowsError(try page(1, "notice", "Seed", as: "unexpected"))
@@ -129,6 +162,9 @@ final class DesktopSessionTests: XCTestCase {
                 XCTAssertNil(client.sendIntent)
                 try page(last, "notice", notice)
                 XCTAssertEqual(client.outcome, .interrupted)
+                XCTAssertEqual(client.reading?.row(at: 3)?.entry.evidence, .turn(.interrupted))
+                XCTAssertEqual(client.reading?.attention.map(\.id), [3])
+                XCTAssertEqual(client.reading?.row(at: last)?.entry.source, notice)
                 XCTAssertFalse(client.canRestore)
                 XCTAssertEqual(client.anchor, 1)
                 XCTAssertEqual(client.draft, "B")
@@ -141,6 +177,47 @@ final class DesktopSessionTests: XCTestCase {
             try page(last+1, "owner", "New turn", later: 1)
             XCTAssertEqual(client.draft, "B")
             XCTAssertEqual(client.outcome, .interrupted)
+            try page(last+2, "answer", "Later reply", later: 2)
+            client = try open()
+            try prefix(later: 2)
+            try page(last, "notice", notice, later: 2)
+            XCTAssertTrue(client.timeline.isEmpty)
+            try page(last+1, "owner", "New turn", later: 2)
+            try page(last+2, "answer", "Later reply", later: 2)
+            XCTAssertEqual(client.timeline.last?.body, "Later reply")
+            XCTAssertEqual(client.reading?.row(at: 3)?.entry.evidence, .turn(.interrupted))
+            XCTAssertNil(client.reading?.row(at: last + 1)?.entry.evidence)
+            XCTAssertEqual(client.receiptTitle, "Earlier message interrupted · do not resend")
+            XCTAssertEqual(client.timelineAnchor, 1)
+            XCTAssertEqual(client.draft, "B")
+            XCTAssertFalse(client.canRestore)
+
+            // A new submission replaces the legacy lookup. A refusal can
+            // leave the head, status and every row unchanged.
+            let claim = try XCTUnwrap(JSONSerialization.jsonObject(with: client.begin(.claim)) as? [String: Any])
+            var reply: [String: Any] = [
+                "v": 1, "stream": host.stream.uuidString, "request": try XCTUnwrap(claim["request"]),
+                "epoch": 2, "head": last + 2, "rows": [], "status": "idle", "progress": "",
+                "composing": true, "mayClaim": false
+            ]
+            try client.receive(JSONSerialization.data(withJSONObject: reply))
+            let access = client.readingAccess
+            let sent = try XCTUnwrap(JSONSerialization.jsonObject(with: client.begin(.submit)) as? [String: Any])
+            XCTAssertFalse(client.isCurrent(access))
+            XCTAssertNil(client.reading?.row(at: 3)?.entry.evidence)
+            var rejected = try XCTUnwrap(sent["lookup"] as? [String: Any])
+            rejected["status"] = "rejected"
+            reply["request"] = sent["request"]
+            reply["receipt"] = rejected
+            reply["composing"] = false
+            reply["mayClaim"] = true
+            try client.receive(JSONSerialization.data(withJSONObject: reply))
+            XCTAssertEqual(client.outcome, .rejected)
+            XCTAssertEqual(client.reading?.attention.map(\.id), [])
+            XCTAssertEqual(client.reading?.row(at: last)?.entry.source, notice)
+            try client.recover()
+            XCTAssertEqual(client.draft, "B")
+            XCTAssertEqual(client.anchor, 1)
         }
     }
 
@@ -173,7 +250,8 @@ final class DesktopSessionTests: XCTestCase {
                 XCTAssertNil(query["text"])
                 var page: [String:Any] = ["v":1, "stream":host.stream.uuidString,
                     "request":try XCTUnwrap(query["request"]), "epoch":epoch, "head":7,
-                    "status":"idle", "progress":"", "composing":action == .claim, "mayClaim":action != .claim]
+                    "status":status == "accepted" ? "running" : "idle", "progress":"", "composing":action == .claim,
+                    "mayClaim":action != .claim && status != "accepted"]
                 if let status, var receipt = query["lookup"] as? [String:Any] {
                     receipt["status"] = status
                     if status == "interrupted" { receipt["end"] = end }
@@ -192,9 +270,18 @@ final class DesktopSessionTests: XCTestCase {
             }
             XCTAssertThrowsError(try page(1, "notice", "A", epoch: 1))
             for end in [3, 4, 5, 8] { XCTAssertThrowsError(try page(1, "notice", "A", end: end)) }
+            if !accepted {
+                try page(1, "notice", "A", epoch: 1, status: "accepted")
+                client = try open()
+            }
             try page(1, "notice", "A")
             client.disconnect()
             client = try open()
+            let pending = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(disk)) as? [String:Any])
+            XCTAssertEqual(pending["version"] as? Int, 2)
+            XCTAssertEqual(pending["original"] as? String, accepted ? nil : "Paper")
+            XCTAssertEqual(client.draft, "Another idea")
+            XCTAssertEqual(client.anchor, 1)
             XCTAssertThrowsError(try page(1, "notice", "A", end: 6))
             for status in [nil, "rejected", "accepted", "completed"] {
                 XCTAssertThrowsError(try page(1, "notice", "A", status: status))
@@ -328,7 +415,15 @@ final class DesktopSessionTests: XCTestCase {
         XCTAssertEqual(client.draft, "B")
         XCTAssertFalse(client.canSend)
         try client.edit("")
-        try client.recover()
+        let stale = client.readingAccess
+        try client.edit("A new idea")
+        try client.edit("")
+        XCTAssertFalse(try client.recover(from: stale))
+        XCTAssertTrue(client.draft.isEmpty)
+        XCTAssertTrue(client.canRestore)
+        let fresh = client.readingAccess
+        XCTAssertTrue(try client.recover(from: fresh))
+        XCTAssertFalse(try client.recover(from: fresh))
         XCTAssertEqual(client.draft, "A")
         XCTAssertTrue(client.canSend)
     }

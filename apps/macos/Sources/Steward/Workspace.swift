@@ -6,7 +6,7 @@ struct ReadingStyle {
     var size: CGFloat = 16
     var width: CGFloat = 700
     var mono: CGFloat = 13
-    var palette = Palette.graphite
+    var palette = Palette.system
 }
 
 struct Workspace: View {
@@ -15,6 +15,7 @@ struct Workspace: View {
     let composeRequest: Int
     @State private var columns = NavigationSplitViewVisibility.all
     @State private var style = ReadingStyle()
+    @AppStorage("sample.reading.mode") private var savedMode: Mode = .chat
     @State private var query = ""
     @FocusState private var searching: Bool
 
@@ -38,6 +39,14 @@ struct Workspace: View {
                     }
                     ToolbarItem(placement: .primaryAction) { AppearanceMenu(style: $style) }
                 }
+        }
+        .onAppear { desk.openWorkspace(preferred: savedMode) }
+        .onDisappear { desk.leaveWorkspace() }
+        // Observe actual mode edits (including commands), not the selected
+        // row's current value. A sidebar visit is not a preference change.
+        .onChange(of: desk.sessions.map(\.mode)) { previous, current in
+            let index = desk.selected
+            if previous.indices.contains(index), previous[index] != current[index] { savedMode = current[index] }
         }
         // The invented run is independent of the selected sidebar row. It
         // does not survive quitting the app or contact any remote manager.
