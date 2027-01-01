@@ -8,11 +8,12 @@ import { test } from 'node:test';
 import { activationBytes, boundaryBytes, interruptionBytes, projectTools, validatePolicy, verifyActivation,
   verifyInterruption } from '../src/desktop/authority.mjs';
 import { controller } from '../src/desktop/controller.mjs';
-import { denied, denialHash, resultHash, summarizeEffects, traceHash } from '../src/desktop/effects.mjs';
+import { denied, denialHash, resultHash, summarizeEffects, testResult, testVerdict, traceHash,
+  validateVerdict } from '../src/desktop/effects.mjs';
 import { digest, fingerprint, measureWorkspace } from '../src/desktop/inventory.mjs';
 import { bodyHash, interrupted, journal, uuid } from '../src/desktop/journal.mjs';
 import { finalText, inspectTree, restoreTree, toolTrace, verifyAdvance } from '../src/desktop/pi.mjs';
-import { approvedPaths, creatable, fileOperations, permittedRequest, queryFiles } from '../src/desktop/tools.mjs';
+import { approvedPaths, creatable, fileOperations, permittedRequest, queryFiles, testProject } from '../src/desktop/tools.mjs';
 
 function directory(t) {
   const root = mkdtempSync(join(tmpdir(), 'fictional-kite-'));
@@ -304,8 +305,12 @@ test('zero answer rows require the exact no-text notice, an empty answer digest 
   const proof = { before: store.state, after, answerHash: digest(''), answerRows: 0,
     toolHash: fingerprint([]), toolCount: 0, rowsHash: fingerprint([notice]) };
   const finish = patch => store.finish(id, after.checkpoint, { ...proof, ...patch });
+  assert.throws(() => store.event(id, 'answer', ''));
   assert.throws(() => finish({ rowsHash: fingerprint([]) }));
   store.event(id, notice.kind, notice.body);
+  assert.equal(store.settledThrough, 0);
+  const provisional = store.page(0).rows;
+  assert.deepEqual(provisional[1].evidence, { turn: 1, outcome: 'noReply' });
   for (const patch of [{ answerHash: digest('Done') }, { answerRows: 1 }, { toolCount: 1 }, { rowsHash: digest('bad') }]) {
     assert.throws(() => finish(patch));
     assert.equal(store.pending(), id);
@@ -314,6 +319,8 @@ test('zero answer rows require the exact no-text notice, an empty answer digest 
   store.close(true);
   const resumed = open(false);
   assert.equal(resumed.page(0, lookup).receipt.status, 'completed');
+  assert.equal(resumed.settledThrough, 1);
+  assert.deepEqual(resumed.page(0).rows, provisional);
   assert(!resumed.decide(id, lookup.epoch, 0, text, true));
   assert.deepEqual(resumed.page(0).rows.map(r => r.kind), ['owner', 'notice']);
   resumed.close(true);
@@ -404,6 +411,12 @@ test('only an independently signed, complete interruption record can advance wit
   });
   const next = open(fingerprint(recovered));
   assert.deepEqual(next.page(0, lookup).receipt, { ...lookup, status: 'interrupted', end: rows.length });
+  const projection = next.page(0).rows;
+  assert.equal(next.settledThrough, 1);
+  assert.deepEqual(projection.map(r => r.evidence?.outcome), ['admitted', undefined, undefined, undefined,
+    'reserved', 'changed', 'reserved', 'declined', 'interrupted']);
+  assert.deepEqual(projection.at(-1).evidence, { turn: 1, outcome: 'interrupted' });
+  assert.deepEqual(projection.map(({ evidence, ...row }) => row), rows);
   assert.equal(next.pending(), undefined);
   assert(!next.decide(id, epoch, base, text, true));
   const desk = controller(next, { readUntil: 800000, sendUntil: 800000 }, () => 2000);
@@ -416,6 +429,7 @@ test('only an independently signed, complete interruption record can advance wit
   assert.throws(() => verifyActivation(binding, { ...grant, signature: proof.signature }, policy, 2000));
   const later = uuid(), row = { kind: 'answer', body: 'A new exchange' };
   assert(next.decide(later, next.epoch, rows.length, 'A new question', true));
+  assert.throws(() => next.event(later, interrupted.kind, interrupted.body));
   next.event(later, row.kind, row.body);
   assert.throws(() => next.finish(later, after.checkpoint, proof));
   const end = { ...state(2), workspaceHash: after.workspaceHash };
@@ -427,6 +441,8 @@ test('only an independently signed, complete interruption record can advance wit
   const reopened = open(fingerprint(last));
   assert.equal(reopened.challenge.sealed, sealed);
   assert.equal(reopened.page(0, lookup).receipt.status, 'interrupted');
+  assert.equal(reopened.settledThrough, rows.length + 1);
+  assert.deepEqual(reopened.page(0).rows.slice(0, rows.length), projection);
   reopened.close(true);
 });
 
@@ -608,7 +624,7 @@ function twoChannels(t) {
   const effect = entry => host.broker({ action: 'effect', id, entry });
   const finish = { action: 'finish', id, calls: 1, workspaceHash: record.after };
   return { store, host, id, open, push, effect, reserve, record, finish, clock, request, lookup,
-    path: join(main, 'conversation.sqlite') };
+    path: join(main, 'conversation.sqlite'), witnessPath: join(witness, 'conversation.sqlite') };
 }
 
 test('a preflight denial cannot cover a changed file or stop the next approved tool', t => {
@@ -661,11 +677,27 @@ test('only the broker can reserve and confirm tools; an equal count cannot hide 
   }
   assert.throws(() => complete({ after: { ...proof.after, workspaceHash: digest('unrelated') } }));
   assert.equal(store.pending(), id);
+  const reader = host.connect();
+  const read = after => reader.request({ v: 1, action: 'read', request: uuid(), stream: store.stream, after });
+  const running = read(0);
+  assert.equal(running.settledThrough, 0);
+  assert.equal(running.rows[0].evidence, undefined); // sealed history
+  assert.deepEqual(running.rows[1].evidence, { turn: 2, outcome: 'admitted' });
+  assert.deepEqual(running.rows[2].evidence, { turn: 2, call: 3, tool: 'edit', outcome: 'reserved' });
+  assert.deepEqual(running.rows[3].evidence, { turn: 2, call: 3, tool: 'edit', outcome: 'changed' });
+  assert.equal(running.rows[4].evidence, undefined);
   complete();
+  const settled = read(running.head);
+  assert.equal(settled.settledThrough, 2); // completion adds no transcript row
+  assert.deepEqual(settled.rows, []);
   assert(host.backend.drain());
   store.close(host.clean());
   const resumed = open();
   assert.deepEqual(resumed.effects(id), [reserve, record]);
+  const replay = controller(resumed, { readUntil: 2000 }, () => 1000).connect().request({
+    v: 1, stream: resumed.stream, request: uuid(), action: 'read', after: 0 });
+  assert.equal(replay.settledThrough, 2);
+  assert.deepEqual(replay.rows, running.rows);
   assert(!resumed.held);
   resumed.close(true);
   const db = new DatabaseSync(path);
@@ -743,6 +775,211 @@ test('interrupted effects keep the reservation or the independently returned res
     db.close();
     assert.throws(() => open());
   }
+});
+
+test('a test verdict must match the exact broker result digest at commit and on reopen', async t => {
+  const { store, host, id, open, effect, reserve, record, path, witnessPath } = twoChannels(t);
+  const start = { ...reserve, name: 'bash', args: fingerprint({ command: 'node --test' }) };
+  effect(start);
+  const query = { stream: store.stream, epoch: store.epoch, operation: id, call: start.call, workspaceHash: start.before };
+  const run = async (passed, summary) => {
+    const reply = { request: fingerprint(query), passed, summary };
+    const control = { writableLength: 0, write: () => true, replies: { next: async () => ({ value: reply }) } };
+    let verdict;
+    const result = await testProject(control, query, value => { verdict = value; });
+    return { ...record, after: start.before, result: resultHash(result), check: verdict };
+  };
+  const header = 'Isolated test/*.test.mjs and .js subset; PTY and Linux peer-identity checks reserved for coordinator.';
+  const failed = await run(false, `${header}\nnot ok 1 - kite sample\n# tests 2\n# pass 1\n# fail 1\n# skipped 0\n# duration_ms 12.50`);
+  const passed = await run(true, `${header}\n# tests 2\n# pass 2\n# fail 0\n# skipped 0\n# duration_ms 12.5`);
+  const bare = await run(true, 'Unrecognized runner summary');
+  const bareFailure = await run(false, 'Unrecognized runner summary');
+  for (const { check, ...entry } of [passed, failed, bare, bareFailure]) {
+    assert.doesNotThrow(() => validateVerdict(start, entry, check));
+  }
+  assert.equal(bareFailure.result, resultHash({ content: [{ type: 'text', text:
+    'Isolated test runner failed. Subset only; counts unavailable.' }] }));
+  for (const mismatch of [
+    { ...failed, check: passed.check }, { ...failed, check: bare.check }, { ...passed, check: failed.check },
+    { ...bareFailure, check: bare.check }, { ...bare, check: bareFailure.check },
+    { ...passed, result: digest('unrelated') }, { ...passed, check: bare.check },
+    ...[{ durationMs: 13 }, { scope: 'noPty' }, { tests: 3, pass: 3 }].map(patch =>
+      ({ ...passed, check: { ...passed.check, counts: { ...passed.check.counts, ...patch } } })),
+  ]) assert.throws(() => effect(mismatch), /Desktop protocol mismatch/);
+  assert.deepEqual(store.effects(id), [start]);
+  assert.equal(store.head(), 3);
+  assert.equal(store.pending(), id);
+  assert.equal(failed.result, resultHash({ content: [{ type: 'text', text:
+    `Tests failed.\n${header}\n# tests 2\n# pass 1\n# fail 1\n# skipped 0\n# duration_ms 12.5` }] }));
+  effect(failed);
+  host.backend.lost();
+  store.close(false);
+  const held = open();
+  assert.equal(held.page(3).rows[0].evidence.outcome, 'testsFailed');
+  held.close(false);
+
+  // Even a self-consistent event/witness pair cannot contradict the separate
+  // effect digest. Change only the invented check envelope and event witness.
+  const body = JSON.stringify({ v: 1, check: passed.check });
+  const db = new DatabaseSync(path), witness = new DatabaseSync(witnessPath);
+  db.prepare('UPDATE rows SET body=? WHERE seq=4').run(body);
+  witness.prepare('UPDATE events SET digest=? WHERE seq=4').run(fingerprint([4, 'tool', body, id]));
+  db.close(); witness.close();
+  assert.throws(() => open(), /Desktop protocol mismatch/);
+});
+
+test('runner exit alone never attests passed tests or discloses a diagnostic', () => {
+  const header = 'Isolated test/*.test.mjs and .js subset; PTY and Linux peer-identity checks reserved for coordinator.';
+  for (const trailer of ['not ok 1 - sample\n# tests 1\n# pass 1\n# fail 0\n# skipped 0\n# duration_ms 5',
+    '# tests 0\n# pass 0\n# fail 0\n# skipped 0\n# duration_ms 1',
+    '# tests 2\n# pass 0\n# fail 0\n# skipped 2\n# duration_ms 2', '# tests 4\n# pass 2']) {
+    const verdict = testVerdict(true, `${header}\n${trailer}`);
+    assert.deepEqual(verdict, { kind: 'tests', passed: true });
+    assert.equal(testResult(verdict).content[0].text, 'Isolated test runner exited successfully. Subset only; counts unavailable.');
+  }
+});
+
+test('canonical checks complete and reopen; older typed diagnostics cannot silently become legacy results', t => {
+  const header = 'Isolated test/*.test.mjs and .js subset; PTY and Linux peer-identity checks reserved for coordinator.';
+  for (const passed of [true, false]) {
+    const { store, host, id, effect, reserve, record, finish, push, open, path, witnessPath } = twoChannels(t);
+    const summary = `${header}\n${passed ? '' : 'not ok 1 - private diagnostic\n'}# tests 1\n` +
+      `# pass ${+passed}\n# fail ${+!passed}\n# skipped 0\n# duration_ms 12`;
+    const check = testVerdict(passed, summary);
+    const result = testResult(check), args = fingerprint({ command: 'node --test' });
+    assert(!JSON.stringify(result).includes('private diagnostic'));
+    effect({ ...reserve, name: 'bash', args });
+    const after = { ...state(1), workspaceHash: reserve.before };
+    const saved = { ...record, after: reserve.before, result: resultHash(result) };
+    effect({ ...saved, check });
+    host.broker({ ...finish, workspaceHash: reserve.before });
+    const row = { kind: 'answer', body: 'Summary only.' };
+    push({ action: 'event', id, ...row });
+    const proof = { before: state(0), after, toolCount: 1, answerRows: 1,
+      toolHash: traceHash([{ id: 'example-call', name: 'bash', args, result: saved.result }]),
+      answerHash: digest(row.body), rowsHash: fingerprint([row]) };
+    push({ action: 'complete', id, checkpoint: after.checkpoint, proof });
+    const page = store.page(0);
+    assert(!JSON.stringify(page).includes('private diagnostic'));
+    assert(host.backend.drain());
+    store.close(host.clean());
+    const resumed = open();
+    assert.deepEqual(resumed.page(0), page);
+    assert.equal(resumed.settledThrough, 2);
+    assert.equal(page.rows[3].evidence.outcome, passed ? 'testsPassed' : 'testsFailed');
+    resumed.close(true);
+
+    // The rehearsal hashed the entire runner summary. Only identical bytes
+    // are compatible. Recreate that witnessed effect AND its valid worker proof.
+    const old = { ...saved, result: resultHash({ content: [{ type: 'text', text:
+      `Tests ${passed ? 'passed' : 'failed'}.\n${summary}` }] }) };
+    if (passed) {
+      assert.deepEqual(old, saved);
+      continue;
+    }
+    const prior = { ...proof, toolHash: traceHash([{ id: 'example-call', name: 'bash', args, result: old.result }]) };
+    const db = new DatabaseSync(path), witness = new DatabaseSync(witnessPath);
+    db.prepare('UPDATE effects SET entry=? WHERE idx=1').run(JSON.stringify(old));
+    witness.prepare('UPDATE effects SET digest=? WHERE idx=1').run(fingerprint(old));
+    db.prepare('UPDATE proofs SET proof=?').run(JSON.stringify(prior));
+    witness.prepare('UPDATE proofs SET digest=?').run(fingerprint(prior));
+    db.close(); witness.close();
+    assert.throws(() => open(), /Desktop protocol mismatch/);
+  }
+});
+
+test('broker check verdicts survive paging, arbitrary model claims, late loss and witnessed reopen', async t => {
+  const { store, host, open, effect, reserve, record, request, push, id, lookup, path } = twoChannels(t);
+  const args = fingerprint({ command: 'node --test' });
+  const summary = 'Isolated test/*.test.mjs and .js suite; PTY checks reserved for coordinator.\n' +
+    '# tests 8\n# pass 6\n# fail 1\n# skipped 1\n# duration_ms 12.5';
+  const run = async (passed, summary) => {
+    const query = { stream: store.stream, epoch: store.epoch, operation: id, call: reserve.call, workspaceHash: reserve.before };
+    const reply = { request: fingerprint(query), passed, summary };
+    const control = { write: () => true, writableLength: 0, replies: { next: async () => ({ value: reply }) } };
+    let report;
+    const result = await testProject(control, query, value => { report = value; });
+    return { result: resultHash(result), check: report };
+  };
+  push({ action: 'event', id, kind: 'answer', body: 'Everything passed. Edited all files.' });
+  push({ action: 'event', id, kind: 'notice', body: 'Tests passed.' });
+  const failed = await run(false, summary);
+  assert.deepEqual(failed.check, { kind: 'tests', passed: false,
+    counts: { tests: 8, pass: 6, fail: 1, skipped: 1, durationMs: 12.5, scope: 'noPty' } });
+  effect({ ...reserve, name: 'bash', args });
+  const result = { ...record, after: reserve.before, ...failed };
+  for (const patch of [{ passed: 'false' }, { kind: 'syntax' }, { passed: true }, { line: 1 },
+    { detail: 'not public' }, { counts: { ...failed.check.counts, pass: 7 } }]) {
+    assert.throws(() => effect({ ...result, check: { ...failed.check, ...patch } }));
+  }
+  assert.throws(() => effect({ ...result, result: resultHash(denied()) }));
+  assert.throws(() => effect({ ...result, after: record.after }));
+  effect(result);
+  const other = digest('second-check');
+  const pass = await run(true, 'untrusted /private/file\n# pass 573\n# fail 41');
+  assert.deepEqual(pass.check, { kind: 'tests', passed: true });
+  effect({ ...reserve, call: other, name: 'bash', args });
+  effect({ ...record, call: other, after: reserve.before, ...pass });
+  const unknown = digest('pre-extension');
+  effect({ ...reserve, call: unknown, name: 'bash', args });
+  effect({ ...record, call: unknown, after: reserve.before, result: resultHash({ content: [
+    { type: 'text', text: 'Tests failed.\nnot ok 1 - legacy sample\n# tests 1\n# pass 0\n# fail 1' }] }) });
+  const last = digest('interrupted');
+  effect({ ...reserve, call: last });
+  host.backend.lost();
+  const page = request('read', { after: 0, lookup });
+  assert.equal(page.settledThrough, 0);
+  assert.equal(page.status, 'held');
+  assert.equal(page.receipt.status, 'accepted');
+  assert.deepEqual(page.rows.map(r => r.evidence?.outcome), [undefined, 'admitted', undefined, undefined,
+    'reserved', 'testsFailed', 'reserved', 'runnerSucceeded', 'reserved', 'recorded', 'reserved']);
+  assert.deepEqual(page.rows[5].evidence, { turn: 2, call: 5, tool: 'bash', outcome: 'testsFailed', counts: failed.check.counts });
+  assert.deepEqual(request('read', { after: 5 }).rows, page.rows.slice(5));
+  const wire = JSON.stringify(page);
+  for (const hidden of [reserve.call, reserve.before, args, pass.result, 'private/file', '# pass 573', 'node --test', 'legacy sample']) {
+    assert(!wire.includes(hidden));
+  }
+  store.close(false);
+  const reopened = open();
+  assert(reopened.held);
+  const restored = controller(reopened, { readUntil: 2 }, () => 1).connect().request({
+    v: 1, action: 'read', stream: reopened.stream, request: uuid(), after: 0 });
+  assert.deepEqual(restored.rows, page.rows);
+  assert.equal(restored.settledThrough, 0);
+  reopened.close(false);
+  const db = new DatabaseSync(path);
+  db.exec(`UPDATE rows SET body=replace(body,'false','true') WHERE seq=6`);
+  db.close();
+  assert.throws(() => open());
+});
+
+test('syntax evidence comes from parser status, not file text; unchanged edits and denials stay distinct', t => {
+  const { store, effect, reserve, record, request } = twoChannels(t);
+  const dir = directory(t), file = join(dir, 'kite.mjs');
+  const args = { command: 'node --check kite.mjs' };
+  for (const passed of [true, false]) {
+    const call = digest(`syntax-${passed}`);
+    writeFileSync(file, passed ? 'const message = "Syntax check failed";' : '// Syntax check passed.\nconst a = ;');
+    let report;
+    const result = queryFiles(dir, ['kite.mjs'], 'bash', args, Date.now() + 5000, value => { report = value; });
+    assert.deepEqual(report, { kind: 'syntax', passed, ...(!passed && { line: 2 }) });
+    effect({ ...reserve, call, name: 'bash', args: fingerprint(args) });
+    const entry = { ...record, call, after: reserve.before, result: resultHash(result), check: report };
+    assert.throws(() => effect({ ...entry, result: digest('wrong') }));
+    effect(entry);
+  }
+  effect(reserve);
+  assert.throws(() => effect({ ...record, check: { kind: 'tests', passed: true } }));
+  effect({ ...record, after: reserve.before });
+  const call = digest('declined-edit');
+  effect({ ...reserve, call });
+  effect({ ...record, call, after: reserve.before, result: resultHash(denied()) });
+  const rows = request('read', { after: 2 }).rows;
+  assert.deepEqual(rows.map(r => r.evidence.outcome), ['reserved', 'syntaxPassed', 'reserved', 'syntaxFailed',
+    'reserved', 'unchanged', 'reserved', 'declined']);
+  assert.equal(rows[3].evidence.line, 2);
+  assert(!JSON.stringify(rows).includes('kite.mjs'));
+  store.close(false);
 });
 
 test('an expired grant cannot start a broker operation or discard a result already in flight', t => {

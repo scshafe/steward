@@ -154,7 +154,10 @@ export function controller(store, { readUntil, sendUntil = 0, exercise = false }
         }
         const page = store.page(q.after, q.lookup);
         check(authorized());
+        // The last terminal owner sequence covers all earlier admissions,
+        // including signed interruptions. It can advance without a new row.
         return { v: 1, stream: store.stream, request: q.request, epoch: store.epoch, ...page,
+          ...(store.origin?.scope === 'development' && { settledThrough: store.settledThrough }),
           status: failure ? 'held' : !ready ? 'offline' : busy ? 'running' : 'idle',
           mayClaim: !!writable() && !writer, composing: !!writable() && writer === channel, progress };
       },

@@ -9,7 +9,7 @@ import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { check, exact, identifier, position } from './checks.mjs';
 import { digest, fingerprint, measureRuntime, measureWorkspace, regular, syncDirectory } from './inventory.mjs';
-import { denied, resultHash } from './effects.mjs';
+import { denied, resultHash, syntaxResult, testResult, testVerdict } from './effects.mjs';
 import { validatePolicy, verifyActivation } from './authority.mjs';
 import { frameLimit } from './journal.mjs';
 import { frames, send, settings } from './transport.mjs';
@@ -31,7 +31,7 @@ function textFile(bytes) {
 
 // Directory tools see a virtual tree made exclusively of the approved files.
 // Never turn a path, pattern or command string into a shell invocation.
-export function queryFiles(cwd, paths, name, args, until) {
+export function queryFiles(cwd, paths, name, args, until, report) {
   check(['bash', 'ls', 'find', 'grep'].includes(name) && permittedRequest(name, args, paths, false, false));
   const reply = text => ({ content: [{ type: 'text', text: text || 'No matches' }] });
   if (name === 'bash') {
@@ -45,14 +45,15 @@ export function queryFiles(cwd, paths, name, args, until) {
       input, cwd: '/', env: {}, timeout, maxBuffer: 65536, stdio: 'pipe',
     });
     check(!result.error && !result.signal);
+    const verdict = { kind: 'syntax', passed: result.status === 0 };
     if (result.status === 1) {
       const diagnostic = result.stderr.toString('utf8');
       const line = /^\[stdin\]:(\d+)\r?$/m.exec(diagnostic);
       check(line && /^SyntaxError:/m.test(diagnostic));
-      return reply(`Syntax check failed at line ${line[1]}.`);
-    }
-    check(result.status === 0);
-    return reply('Syntax check passed.');
+      verdict.line = Number(line[1]);
+    } else check(result.status === 0);
+    report?.(verdict);
+    return syntaxResult(verdict);
   }
   const root = args.path ?? '.';
   const limit = args.limit ?? 100;
@@ -175,14 +176,17 @@ export function permittedRequest(name, args, paths, create, runner) {
 
 // No project code ever runs as the broker. A fixed command goes to a
 // supervisor-provided, independently isolated, read-only test runner.
-export async function testProject(control, request) {
+export async function testProject(control, request, report) {
   check(control);
   await send(control, request);
   const { value } = await control.replies.next();
   exact(value, ['request', 'passed', 'summary']);
   check(value.request === fingerprint(request) && typeof value.passed === 'boolean' &&
     typeof value.summary === 'string' && value.summary.length <= 16000 && !value.summary.includes('\0'));
-  return { content: [{ type: 'text', text: `Tests ${value.passed ? 'passed' : 'failed'}.\n${value.summary}` }] };
+  const verdict = testVerdict(value.passed, value.summary);
+  const result = testResult(verdict);
+  report?.(verdict);
+  return result;
 }
 
 export async function toolClient(pi, config, binding, permitted, input = process.stdin, output = process.stdout) {
@@ -289,7 +293,8 @@ export async function serveTools(config, input, output, control, runner) {
       const callHash = digest(call);
       await effect({ action: 'reserve', call: callHash, name, args: fingerprint(args), before: workspaceHash });
       check(measure() === workspaceHash && Date.now() < until);
-      let file, result;
+      let file, result, verdict;
+      const report = value => { verdict = value; };
       if (refuse) result = denied();
       else if (fileTool) {
         const path = join(cwd, args.path);
@@ -297,15 +302,18 @@ export async function serveTools(config, input, output, control, runner) {
         result = await definitions(pi, cwd, file)[name].execute(call, args);
       } else if (runner && name === 'bash' && args.command === 'node --test') {
         exact(args, ['command']);
-        result = await testProject(runner, { stream, epoch, operation, call: callHash, workspaceHash });
-      } else result = queryFiles(cwd, paths, name, args, until);
+        result = await testProject(runner, { stream, epoch, operation, call: callHash, workspaceHash }, report);
+      } else result = queryFiles(cwd, paths, name, args, until, report);
       check(!result.isError && result.content.every(c => c.type === 'text') && Date.now() < until);
       Object.assign(reply, { call, result });
       check(Buffer.byteLength(JSON.stringify(reply)) < frameLimit);
       file?.commit(name, until);
       const after = measure();
       check((!refuse && ['edit', 'write'].includes(name)) || after === workspaceHash);
-      await effect({ action: 'record', call: callHash, result: resultHash(result), after });
+      // Only the manager sees the typed check. The Pi reply, declaration,
+      // executed arguments and result digest retain their existing shapes.
+      await effect({ action: 'record', call: callHash, result: resultHash(result), after,
+        ...(verdict && { check: verdict }) });
       workspaceHash = after;
     } else {
       exact(frame, ['n', 'action', 'operation']);
