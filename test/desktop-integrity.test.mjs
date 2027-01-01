@@ -568,6 +568,8 @@ test('planned expiry closes admission, drains live work, keeps receipts readable
     assert.equal(store.head(), 0);
     assert.equal(store.pending(), undefined);
     const text = 'Kite', lookup = { id: uuid(), digest: bodyHash(text), base: 0, epoch: 1 };
+    assert.throws(() => request('submit', { text, lookup }));
+    assert(request('claim').composing);
     request('submit', { text, lookup });
     assert(!host.backend.drain());
     if (!lost) {

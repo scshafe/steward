@@ -5,7 +5,7 @@ import { summarizeEffects } from './effects.mjs';
 import { verifyGrant } from './authority.mjs';
 
 // The transport authenticates a single enrolled reader. A composing lease
-// requires a fresh gesture on that connection and expires with the channel.
+// requires a fresh gesture on that connection and lasts for one submission.
 export const sample = 'Run the fictional paper kite check.';
 export function controller(store, { readUntil, sendUntil = 0, exercise = false }, now = Date.now) {
   check(typeof exercise === 'boolean');
@@ -132,7 +132,7 @@ export function controller(store, { readUntil, sendUntil = 0, exercise = false }
         check(position(q.after) && q.after <= store.head());
         if (q.action === 'claim') {
           exact(q, fields);
-          if (writable() && !writer && q.after === store.head()) writer = channel;
+          if (writable() && !busy && !writer && q.after === store.head()) writer = channel;
         } else if (q.action === 'submit') {
           exact(q, [...fields, 'lookup', 'text']);
           exact(q.lookup, ['id', 'epoch', 'base', 'digest']);
@@ -140,6 +140,7 @@ export function controller(store, { readUntil, sendUntil = 0, exercise = false }
           check(base === q.after && writer === channel && !failure && q.lookup.digest === bodyHash(q.text));
           // Rehearsal bounds apply before even a refusal could record text.
           if (exercise) check(q.text === sample && !store.hasDecision() && base === store.head() && epoch === store.epoch);
+          writer = undefined;
           const dispatch = store.decide(id, epoch, base, q.text, !!writable());
           if (dispatch) {
             busy = id;
@@ -159,7 +160,7 @@ export function controller(store, { readUntil, sendUntil = 0, exercise = false }
         return { v: 1, stream: store.stream, request: q.request, epoch: store.epoch, ...page,
           ...(store.origin?.scope === 'development' && { settledThrough: store.settledThrough }),
           status: failure ? 'held' : !ready ? 'offline' : busy ? 'running' : 'idle',
-          mayClaim: !!writable() && !writer, composing: !!writable() && writer === channel, progress };
+          mayClaim: !!writable() && !busy && !writer, composing: !!writable() && writer === channel, progress };
       },
     };
   }

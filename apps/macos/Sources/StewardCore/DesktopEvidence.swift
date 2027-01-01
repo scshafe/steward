@@ -55,6 +55,8 @@ struct DesktopEvidence: Codable, Equatable {
 struct DesktopLedger {
     static let emptyStop = "Model stopped without a text reply."
     static let interruption = "Interrupted before a final reply. Recorded tool activity is preserved. The last model request is unconfirmed. Do not resend."
+    static let compactionStop = "Interrupted during compaction. No summary was saved and no tools ran. The model request is unconfirmed. Do not resend."
+    static let dispatchStop = "Interrupted before model dispatch. No model request was sent and no tools ran. Do not resend."
     static let allowedNotices = ["Compacting context", "Context compacted", "Interrupted · inspect before continuing",
                                  "Model stopped · inspect before continuing", "Quota stop · inspect before continuing"]
     enum Ending { case reply, noReply, interrupted }
@@ -101,7 +103,8 @@ struct DesktopLedger {
                     answered = true
                 }
                 if turn != 0 && row.kind == .notice {
-                    guard row.body != Self.emptyStop, row.body != Self.interruption else { throw DesktopSession.Problem.invalid }
+                    guard row.body != Self.emptyStop, row.body != Self.interruption,
+                          row.body != Self.compactionStop, row.body != Self.dispatchStop else { throw DesktopSession.Problem.invalid }
                     if !Self.allowedNotices.contains(row.body) { validPrefix = false }
                 }
                 continue

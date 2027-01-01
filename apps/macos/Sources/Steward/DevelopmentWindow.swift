@@ -7,7 +7,8 @@ final class DevelopmentConnection: ObservableObject {
     @Published private(set) var session: DesktopSession?
     @Published private(set) var message = "Checking this Mac…"
     @Published private(set) var generation = UUID()
-    @Published private(set) var sending = false
+    @Published private var gesture: UUID?
+    var sending: Bool { gesture != nil }
     @Published private(set) var limit = false
     private var link: DesktopLink?
     private(set) var preview: DesktopSession.Preview?
@@ -16,6 +17,7 @@ final class DevelopmentConnection: ObservableObject {
     private var stopped = false
     private var active = true
     private var connected = false
+    private(set) var verifyBookmark: (() throws -> Bool)?
     static let verifying = CommandLine.arguments.contains("--verify-development")
 
     func run() async {
@@ -35,6 +37,17 @@ final class DevelopmentConnection: ObservableObject {
                 session = try DesktopSession(stream: config.stream, checkpoint: vault.load(),
                                              readOnly: Self.verifying || config.access != .compose,
                                              snapshot: config.snapshot, save: vault.save)
+                if Self.verifying, CommandLine.arguments.contains("--verify-compaction"), let current = session {
+                    let draft = Data(current.draft.utf8), anchor = current.anchor
+                    verifyBookmark = {
+                        guard let bytes = try vault.load() else { return false }
+                        let saved = try DesktopSession(stream: config.stream, checkpoint: bytes, readOnly: true) { _ in
+                            throw DesktopSession.Problem.blocked
+                        }
+                        return saved.outcome == .interrupted && !saved.canRestore && saved.anchor == anchor &&
+                            Data(saved.draft.utf8) == draft && Data(current.draft.utf8) == draft
+                    }
+                }
                 link = DesktopLink(config)
             } else {
                 message = "This Mac hasn’t been connected yet."
@@ -67,7 +80,7 @@ final class DevelopmentConnection: ObservableObject {
         preview?.disconnect()
         generation = UUID()
         flight = nil
-        sending = false
+        gesture = nil
         session?.disconnect()
         link?.disconnect()
         if !stopped { message = "Disconnected · reconnecting automatically" }
@@ -84,11 +97,12 @@ final class DevelopmentConnection: ObservableObject {
     func edit(_ text: String, from id: UUID) {
         guard generation == id && active && !stopped else { return }
         limit = text.utf16.count > 32000
-        guard !limit else { return }
-        do { try session?.edit(text) } catch { fault() }
+        do { try session?.edit(text) }
+        catch DesktopSession.Problem.blocked where limit { return }
+        catch { fault() }
     }
     func pin(_ id: Int, from token: UUID) {
-        guard generation == token else { return }
+        guard generation == token, !Self.verifying else { return }
         do { try session?.pin(id) } catch { fault() }
     }
     func recover(from id: UUID) {
@@ -96,16 +110,33 @@ final class DevelopmentConnection: ObservableObject {
         do { try session?.recover(); generation = UUID() } catch { fault() }
     }
 
-    func act(_ action: DesktopSession.Action, from id: UUID, draft: String) {
-        guard active, !stopped, generation == id, let session,
-              session.draft.utf8.elementsEqual(draft.utf8), !sending, !limit else { return }
+    func send(_ intent: DesktopSession.SendIntent?) {
+        guard active, !stopped, connected, let session, let intent,
+              session.sendIntent == intent, !sending, !limit else { return }
         // A gesture cannot be queued behind a read or replayed after reconnect.
         guard flight == nil else { message = "Refreshing · try again when ready"; return }
-        sending = true
+        let token = UUID()
+        gesture = token
         Task {
-            defer { sending = false }
-            guard generation == id, session.draft.utf8.elementsEqual(draft.utf8) else { return }
-            await exchange(action)
+            defer { if gesture == token { gesture = nil } }
+            @MainActor func current() -> Bool {
+                !Task.isCancelled && gesture == token && active && connected && !stopped && !limit &&
+                    self.session === session && session.sendIntent == intent
+            }
+            guard current() else { return }
+            if !session.composing {
+                await exchange(.claim)
+                guard current(), session.canSend else {
+                    // The draft or head changed while acquiring the lease.
+                    // Release a now-unused lease without sending anything.
+                    if gesture == token && session.composing { disconnect() }
+                    return
+                }
+            }
+            await exchange(.submit)
+            // Older controllers keep the composing lease until EOF. Release
+            // that connection; the next connection only reconciles by lookup.
+            if gesture == token && session.composing { disconnect() }
         }
     }
 
@@ -136,7 +167,7 @@ final class DevelopmentConnection: ObservableObject {
             case .offline: message = "Worker offline"
             case .held: message = "Inspection only · unfinished operation or controller loss"
             case .running: message = "Working"
-            case .idle: message = session.behind ? "Catching up…" : session.composing ? "Ready" : "Read only"
+            case .idle: message = session.behind ? "Catching up…" : (session.composing || session.mayClaim) ? "Ready" : "Read only"
             }
         } catch DesktopSession.Problem.blocked { message = "Action unavailable" }
         catch LinkError.offline { lost(token) }
@@ -178,12 +209,6 @@ struct DevelopmentWindow: View {
                     if let receipt = session.receiptTitle {
                         Text(receipt).fontWeight(.medium)
                             .help("Last message receipt. Tool outcomes are shown separately.")
-                    }
-                    if session.mayClaim {
-                        let id = connection.generation
-                        let draft = session.draft
-                        Button("Enable composing") { connection.act(.claim, from: id, draft: draft) }
-                            .disabled(!session.visible || session.behind || connection.sending)
                     }
                 }.font(.callout).padding()
                 Divider()
@@ -255,7 +280,12 @@ struct DevelopmentWindow: View {
             guard let session = connection.session, session.visible, !session.behind,
                   NSApp.windows.contains(where: { $0.isVisible }) else { continue }
             guard connection.preview == nil, session.readOnly, session.status == .idle,
-                  !session.composing, !session.mayClaim, !session.rows.isEmpty else { return }
+                   !session.composing, !session.mayClaim, !session.rows.isEmpty else { return }
+            if CommandLine.arguments.contains("--verify-compaction") {
+                guard session.verifiedCompactionInterruption, session.outcome == .interrupted,
+                      !session.canSend, !session.canRestore, let check = connection.verifyBookmark,
+                      (try? check()) == true else { return }
+            }
             if let first {
                 guard first == session.rows else { return }
                 if let snapshot = session.snapshot {
@@ -382,7 +412,7 @@ struct DevelopmentWindow: View {
 
     private func composer(_ session: DesktopSession) -> some View {
         let id = connection.generation
-        let draft = session.draft
+        let intent = session.sendIntent
         return VStack {
             TextEditor(text: Binding(get: { session.draft }, set: { connection.edit($0, from: id) }))
                 .focused($focus).font(.body).frame(height: 72).scrollContentBackground(.hidden)
@@ -394,9 +424,9 @@ struct DevelopmentWindow: View {
                 } else { Text("Return for a new line").foregroundStyle(.secondary) }
                 Spacer()
                 if session.canRestore { Button("Restore rejected draft") { connection.recover(from: id) } }
-                Button("Send  ⌘↩") { connection.act(.submit, from: id, draft: draft) }
+                Button("Send  ⌘↩") { connection.send(intent) }
                     .buttonStyle(.borderedProminent).keyboardShortcut(.return, modifiers: .command)
-                    .disabled(!session.canSend || connection.sending || connection.limit)
+                    .disabled(intent == nil || connection.sending || connection.limit)
             }.font(.callout)
         }.padding(12).background(.background, in: RoundedRectangle(cornerRadius: 14))
             .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.secondary.opacity(0.3))).padding()

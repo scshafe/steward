@@ -3,6 +3,147 @@ import Foundation
 @testable import StewardCore
 
 final class DesktopSessionTests: XCTestCase {
+    func testSendGestureCannotFollowAnEditReconnectOrNewHead() throws {
+        let host = DesktopSession.Preview()
+        let client = try DesktopSession(stream: host.stream, checkpoint: nil) { _ in }
+        func drive(_ action: DesktopSession.Action) throws { try client.receive(host.exchange(client.begin(action))) }
+        try client.edit("Paper kite")
+        XCTAssertNil(client.sendIntent)
+        try drive(.read)
+        XCTAssertFalse(client.composing)
+        let first = try XCTUnwrap(client.sendIntent)
+        XCTAssertThrowsError(try client.begin(.submit))
+        let claim = try client.begin(.claim)
+        XCTAssertThrowsError(try client.edit(String(repeating: "a", count: 32001)))
+        XCTAssertNotEqual(first, client.sendIntent)
+        let edited = client.sendIntent
+        try client.edit("Changed")
+        try client.edit("Paper kite")
+        try client.receive(host.exchange(claim))
+        XCTAssertNotEqual(edited, client.sendIntent)
+        let second = try XCTUnwrap(client.sendIntent)
+        host.disconnect()
+        client.disconnect()
+        try drive(.read)
+        XCTAssertNotEqual(second, client.sendIntent)
+        let third = try XCTUnwrap(client.sendIntent)
+        let request = try client.begin(.claim)
+        var answer = try XCTUnwrap(JSONSerialization.jsonObject(with: host.exchange(request)) as? [String: Any])
+        answer["rows"] = [["kind":"notice", "body":"Another event", "seq":3]]
+        answer["head"] = 3
+        try client.receive(JSONSerialization.data(withJSONObject: answer))
+        XCTAssertNotEqual(third, client.sendIntent)
+        XCTAssertEqual(client.draft, "Paper kite")
+    }
+
+    func testSingleGestureAuthorizesOneSubmissionAndNeverAReadOnlySend() throws {
+        let host = DesktopSession.Preview(simulatedReceipts: true)
+        var disk: Data?
+        let client = try DesktopSession(stream: host.stream, checkpoint: nil) { disk = $0 }
+        try client.edit("Fictional message")
+        let viewer = try DesktopSession(stream: host.stream, checkpoint: disk, readOnly: true) { _ in }
+        try viewer.receive(host.exchange(viewer.begin(.read)))
+        XCTAssertNil(viewer.sendIntent)
+        try client.receive(host.exchange(client.begin(.read)))
+        let gesture = try XCTUnwrap(client.sendIntent)
+        try client.receive(host.exchange(client.begin(.claim)))
+        XCTAssertEqual(client.sendIntent, gesture)
+        XCTAssertTrue(client.canSend)
+        _ = try host.exchange(client.begin(.submit))
+        XCTAssertNil(client.sendIntent)
+        try client.edit("New draft")
+        host.disconnect()
+        let restored = try DesktopSession(stream: host.stream, checkpoint: disk) { disk = $0 }
+        for _ in 0..<21 { try restored.receive(host.exchange(restored.begin(.read))) }
+        XCTAssertEqual(restored.rows.filter { $0.body == "Fictional message" }.count, 1)
+        XCTAssertEqual(restored.draft, "New draft")
+        XCTAssertNotEqual(restored.sendIntent, gesture)
+        XCTAssertFalse(restored.composing)
+    }
+
+    func testShortInterruptionsPinPhaseAndExactExtentAcrossRestarts() throws {
+        for (phase, version, notice) in [("dispatch", 5, DesktopLedger.dispatchStop), ("compaction", 4, DesktopLedger.compactionStop)] {
+            let host = DesktopSession.Preview()
+            var disk: Data?
+            func open() throws -> DesktopSession {
+                try DesktopSession(stream: host.stream, checkpoint: disk) { disk = $0 }
+            }
+            var client = try open()
+            for action in [DesktopSession.Action.read, .claim] {
+                try client.receive(host.exchange(client.begin(action)))
+            }
+            try client.pin(1)
+            try client.edit("A")
+            _ = try client.begin(.submit)
+            try client.edit("B")
+            let last = phase == "dispatch" ? 4 : 5
+            func page(_ n: Int, _ kind: String, _ body: String, as label: String? = nil, extra: Int = 0,
+                      later: Int = 0, conflicting: Bool = false) throws {
+                let q = try XCTUnwrap(JSONSerialization.jsonObject(with: client.begin(.read)) as? [String:Any])
+                var reply: [String:Any] = ["v":1, "stream":host.stream.uuidString, "request":try XCTUnwrap(q["request"]),
+                    "epoch":2, "head":last+extra+later, "status":"idle", "progress":"", "composing":false, "mayClaim":true,
+                    "rows":[["seq":n,"kind":kind,"body":body]]]
+                if conflicting {
+                    reply["rows"] = [["seq":n,"kind":kind,"body":body],["seq":n+1,"kind":"tool","body":"edit · started"]]
+                }
+                if var receipt = q["lookup"] as? [String:Any] {
+                    receipt["status"] = "interrupted"
+                    receipt["phase"] = label ?? phase
+                    receipt["end"] = last+extra
+                    reply["receipt"] = receipt
+                }
+                try client.receive(JSONSerialization.data(withJSONObject: reply))
+            }
+            func prefix(_ owner: String = "A", _ start: String = "Compacting context") throws {
+                try page(1, "notice", "Seed")
+                try page(2, "answer", "Sample")
+                try page(3, "owner", owner)
+                if last == 5 { try page(4, "notice", start) }
+            }
+            client = try open()
+            XCTAssertThrowsError(try page(1, "notice", "Seed", as: "unexpected"))
+            XCTAssertThrowsError(try page(1, "notice", "Seed", extra: 1))
+            try prefix("Changed")
+            XCTAssertThrowsError(try page(last, "notice", notice))
+            client = try open()
+            XCTAssertEqual((try JSONSerialization.jsonObject(with: XCTUnwrap(disk)) as? [String:Any])?["version"] as? Int, version)
+            XCTAssertThrowsError(try page(1, "notice", "Seed", as: last == 5 ? "dispatch" : "compaction"))
+            if last == 5 {
+                try prefix("A", "Context compacted")
+                XCTAssertThrowsError(try page(last, "notice", notice))
+            }
+            try prefix()
+            XCTAssertThrowsError(try page(last, "notice", DesktopLedger.emptyStop))
+            let pending = disk
+            try prefix()
+            XCTAssertThrowsError(try page(last, "notice", notice, later: 1, conflicting: true))
+            try prefix()
+            try page(last, "notice", notice, later: 1)
+            XCTAssertEqual(client.outcome, .unknown)
+            XCTAssertThrowsError(try page(last+1, "tool", "edit · started", later: 1))
+            XCTAssertEqual(client.outcome, .unknown)
+            disk = pending  // Independent head-ending fixture.
+            for _ in 0..<2 {
+                client = try open()
+                try prefix()
+                XCTAssertNil(client.sendIntent)
+                try page(last, "notice", notice)
+                XCTAssertEqual(client.outcome, .interrupted)
+                XCTAssertFalse(client.canRestore)
+                XCTAssertEqual(client.anchor, 1)
+                XCTAssertEqual(client.draft, "B")
+                XCTAssertNotNil(client.sendIntent)
+            }
+            XCTAssertThrowsError(try page(last+1, "tool", "edit · started", later: 1))
+            client = try open()
+            try prefix()
+            try page(last, "notice", notice, later: 1)
+            try page(last+1, "owner", "New turn", later: 1)
+            XCTAssertEqual(client.draft, "B")
+            XCTAssertEqual(client.outcome, .interrupted)
+        }
+    }
+
     func testWitnessedInterruptionRetiresOnlyTheMatchingSubmissionAfterItsNotice() throws {
         let notice = "Interrupted before a final reply. Recorded tool activity is preserved. The last model request is unconfirmed. Do not resend."
         for accepted in [false, true] {

@@ -187,7 +187,7 @@ final class DesktopEvidenceTests: XCTestCase {
                                       receipt: "interrupted", end: 6, epoch: 2))
         XCTAssertEqual(client.outcome, .unknown)
         try read(client, rows, head: 8, status: "idle", completed: 7, receipt: "interrupted", end: 6, epoch: 2)
-        XCTAssertEqual(client.receiptTitle, "Interrupted · do not resend")
+        XCTAssertEqual(client.receiptTitle, "Earlier message interrupted · do not resend")
         XCTAssertEqual(client.activity(for: client.rows[0])?.tone, .attention)
         XCTAssertEqual(client.activity(for: client.rows[2])?.title, "Edit verified")
         XCTAssertEqual(client.activity(for: client.rows[6])?.title, "Conversation completed")
@@ -195,7 +195,7 @@ final class DesktopEvidenceTests: XCTestCase {
         XCTAssertFalse(client.canRestore)
         client = try open()
         try read(client, rows, head: 8, status: "idle", completed: 7, epoch: 2)
-        XCTAssertEqual(client.receiptTitle, "Interrupted · do not resend")
+        XCTAssertEqual(client.receiptTitle, "Earlier message interrupted · do not resend")
         XCTAssertEqual(client.timeline.map(\.seq), [1, 2, 3, 4, 6, 7, 8])
     }
 
