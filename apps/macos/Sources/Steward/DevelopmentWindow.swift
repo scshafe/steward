@@ -27,7 +27,7 @@ final class DevelopmentConnection: ObservableObject {
             #endif
             if ProcessInfo.processInfo.arguments.contains("--offline-preview") ||
                 Bundle.main.object(forInfoDictionaryKey: "StewardPreviewOnly") as? Bool != false {
-                let example = DesktopSession.Preview()
+                let example = DesktopSession.Preview(simulatedReceipts: true)
                 preview = example
                 session = try DesktopSession(stream: example.stream, checkpoint: nil) { _ in }
             } else if let config = try Enrollment.load(for: purpose) {
@@ -175,9 +175,9 @@ struct DevelopmentWindow: View {
                     }
                     Label(connection.message, systemImage: session.visible ? "lock.fill" : "wifi.slash")
                     Spacer()
-                    if let outcome = session.outcome {
-                        Text(outcome == .unknown ? "Uncertain · do not resend" :
-                             outcome == .interrupted ? "Interrupted · do not resend" : outcome.rawValue.capitalized)
+                    if let receipt = session.receiptTitle {
+                        Text(receipt).fontWeight(.medium)
+                            .help("Last message receipt. Tool outcomes are shown separately.")
                     }
                     if session.mayClaim {
                         let id = connection.generation
@@ -306,15 +306,22 @@ struct DevelopmentWindow: View {
         return ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: terminal ? 10 : 22) {
-                    ForEach(session.rows) { row in
+                    ForEach(session.timeline) { row in
+                        let receipt = session.activity(for: row)
                         VStack(alignment: .leading, spacing: 5) {
                             HStack {
-                                Text(row.kind == .owner ? "You" : row.kind == .answer ? "Steward" : row.kind.rawValue.capitalized)
+                                Text(row.kind == .owner ? "You" : row.kind == .answer ? "Steward" :
+                                     row.kind == .notice ? "Notice" : receipt == nil ? "Tool history · no receipt" : "Execution")
                                     .font(.headline).foregroundStyle(Color.tide)
                                 Spacer()
                                 Text("#\(row.seq)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                             }
-                            if terminal || row.kind == .tool {
+                            if row.kind == .owner, let receipt {
+                                ExecutionReceiptView(value: receipt, sample: connection.preview != nil)
+                            }
+                            if row.kind == .tool, let receipt {
+                                ExecutionReceiptView(value: receipt, sample: connection.preview != nil)
+                            } else if terminal || row.kind == .tool {
                                 Text(verbatim: row.body).font(.system(size: 13, design: .monospaced)).textSelection(.enabled)
                             } else {
                                 MarkdownBody(blocks: Block.parse(row.body), size: 15, copyCode: { index in
@@ -338,7 +345,7 @@ struct DevelopmentWindow: View {
             .modifier(ManualScroll { follow = false; if let anchor { connection.pin(anchor, from: token) } })
             .onChange(of: anchor) { if !follow, let anchor { connection.pin(anchor, from: token) } }
             .onAppear {
-                if let saved = session.anchor { follow = false; proxy.scrollTo(saved, anchor: .top) }
+                if let saved = session.timelineAnchor { follow = false; proxy.scrollTo(saved, anchor: .top) }
                 else { proxy.scrollTo(0, anchor: .bottom) }
             }
             .onChange(of: session.rows.count) { if follow { proxy.scrollTo(0, anchor: .bottom) } }
@@ -358,9 +365,16 @@ struct DevelopmentWindow: View {
     private func activity(_ session: DesktopSession) -> some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 12) {
-                Label("Activity", systemImage: "terminal").bold()
-                ForEach(session.rows.filter { $0.kind == .tool || $0.kind == .notice }) { row in
-                    Text(verbatim: "#\(row.seq)  \(row.body)").font(.system(size: 12, design: .monospaced))
+                Label("Execution", systemImage: "terminal").bold()
+                ForEach(session.timeline.filter { $0.kind != .answer }) { row in
+                    if let receipt = session.activity(for: row) {
+                        ExecutionReceiptView(value: receipt, sample: connection.preview != nil)
+                    } else if row.kind == .tool || row.kind == .notice {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(row.kind == .tool ? "Tool history · no receipt" : "Notice").font(.caption).foregroundStyle(.secondary)
+                            Text(verbatim: "#\(row.seq)  \(row.body)").font(.system(size: 12, design: .monospaced))
+                        }
+                    }
                 }
             }.padding().frame(maxWidth: .infinity, alignment: .leading)
         }.background(Color.paper)
@@ -386,6 +400,32 @@ struct DevelopmentWindow: View {
             }.font(.callout)
         }.padding(12).background(.background, in: RoundedRectangle(cornerRadius: 14))
             .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.secondary.opacity(0.3))).padding()
+    }
+}
+
+// Fixed presentation fields only. No assistant Markdown or raw tool text can
+// set a receipt icon, label, color or test count in any of the three modes.
+private struct ExecutionReceiptView: View {
+    let value: DesktopActivity
+    let sample: Bool
+
+    private var style: (icon: String, color: Color) {
+        switch value.tone {
+        case .neutral: return ("doc.text", .secondary)
+        case .pending: return ("clock", .tide)
+        case .attention: return ("exclamationmark.triangle", .orange)
+        case .success: return ("checkmark.circle", .green)
+        case .failure: return ("xmark.circle", .red)
+        }
+    }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Label((sample ? "Simulated · " : "") + value.title, systemImage: style.icon)
+                .font(.callout.weight(.medium)).foregroundStyle(style.color)
+            Text(verbatim: value.detail).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .accessibilityElement(children: .combine)
     }
 }
 

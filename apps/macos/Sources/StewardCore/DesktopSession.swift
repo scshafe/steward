@@ -7,6 +7,7 @@ public struct DesktopRow: Codable, Identifiable, Equatable {
     public let seq: Int
     public let kind: Kind
     public let body: String
+    var evidence: DesktopEvidence?
     public var id: Int { seq }
 }
 
@@ -24,6 +25,12 @@ public final class DesktopSession {
     private struct Interruption: Codable, Equatable {
         let key: Key
         let end: Int
+        var through: Int?
+    }
+    private struct Completion: Codable, Equatable {
+        // A legacy manager has no evidence watermark. Once observed, never
+        // drop the requirement during partial verification, even on relaunch.
+        let through: Int?
     }
     private struct Bookmark: Codable {
         let stream: UUID
@@ -38,6 +45,8 @@ public final class DesktopSession {
         // there is no pending key or restorable text; the notice stays in history.
         var interruption: Interruption?
         var checking: Interruption?
+        var completing: Completion?
+        var silent: Bool?
         var anchor: Int?
     }
     private struct Query: Codable {
@@ -69,8 +78,10 @@ public final class DesktopSession {
         let composing: Bool
         let mayClaim: Bool
         let progress: String
+        var settledThrough: Int?
     }
 
+    private var ledger = DesktopLedger()
     private var state: Bookmark
     public let readOnly: Bool
     public let snapshot: Data?
@@ -85,6 +96,33 @@ public final class DesktopSession {
     public private(set) var mayClaim = false
     public private(set) var progress = ""
     public var rows: [DesktopRow] { visible ? history : [] }
+    // Retain the original row sequence for protocol, snapshot and bookmark
+    // checks. Collapse only the two verified halves of a call in the window.
+    public var timeline: [DesktopRow] {
+        rows.filter { row in
+            if let fact = row.evidence, fact.outcome == .noReply { return ledger.endings[fact.turn] == .noReply }
+            guard let call = row.evidence?.call else { return true }
+            return call == row.seq
+        }
+    }
+    public var timelineAnchor: Int? {
+        guard visible, let anchor, anchor > 0, anchor <= history.count else { return nil }
+        return history[anchor - 1].evidence?.call ?? anchor
+    }
+    public func activity(for row: DesktopRow) -> DesktopActivity? {
+        guard visible, row.seq > 0, row.seq <= history.count, history[row.seq - 1] == row else { return nil }
+        return ledger.activity(row, history: history, held: status == .held && !behind)
+    }
+    public var receiptTitle: String? {
+        switch outcome {
+        case .unknown: return "Admission uncertain · do not resend"
+        case .accepted: return status == .held ? "Admitted · turn unresolved" : "Turn admitted"
+        case .completed: return state.silent == true ? "Stopped without a text reply" : "Conversation completed"
+        case .rejected: return "Message rejected · not admitted"
+        case .interrupted: return "Interrupted · do not resend"
+        case nil: return nil
+        }
+    }
     public var draft: String { state.draft }
     public var anchor: Int? { state.anchor }
     public var outcome: Outcome? { state.interruption == nil ? state.outcome : .interrupted }
@@ -107,17 +145,33 @@ public final class DesktopSession {
         persist = save
         if let checkpoint {
             let stored = try JSONDecoder().decode(Bookmark.self, from: checkpoint)
-            guard stored.version == (stored.checking == nil ? 1 : 2),
+            let pinned = stored.completing != nil || stored.checking?.through != nil
+            guard stored.version == (pinned ? 3 : stored.checking != nil ? 2 : 1),
                   stored.stream == stream, stored.epoch >= 0, stored.head >= 0,
                   (stored.key != nil) == (stored.outcome == .unknown || stored.outcome == .accepted),
                   stored.original == nil || stored.outcome == .rejected || stored.outcome == .unknown,
+                  stored.silent == nil || stored.outcome == .completed,
                   stored.outcome != .interrupted
             else { throw Problem.invalid }
+            if let key = stored.key {
+                guard key.epoch > 0, key.epoch <= stored.epoch, key.base >= 0, key.base <= stored.head,
+                      key.digest.count == 32 else { throw Problem.invalid }
+            }
+            if let completion = stored.completing {
+                guard stored.checking == nil, stored.interruption == nil, let key = stored.key,
+                      key.base < stored.head, snapshot == nil else { throw Problem.invalid }
+                if let through = completion.through {
+                    guard through > key.base, through <= stored.head else { throw Problem.invalid }
+                }
+            }
             if let stop = stored.interruption ?? stored.checking {
                 guard (stored.interruption == nil ? stored.key == stop.key : stored.outcome == nil && stored.checking == nil),
                       stop.key.epoch > 0, stop.key.epoch < stored.epoch,
                       stop.key.base >= 0, stop.end > stop.key.base, stop.end - stop.key.base >= 4, stop.end <= stored.head,
                       stop.key.digest.count == 32, snapshot == nil else { throw Problem.invalid }
+                if let through = stop.through {
+                    guard through > stop.key.base, through <= stored.head else { throw Problem.invalid }
+                }
             }
             if snapshot != nil {
                 guard stored.draft.isEmpty, stored.original == nil, stored.outcome == nil,
@@ -162,6 +216,7 @@ public final class DesktopSession {
         boundary = nil
         visible = false
         history.removeAll()
+        ledger = DesktopLedger()
         snapshotBytes = 0
         status = .offline
         progress = ""
@@ -181,6 +236,7 @@ public final class DesktopSession {
                            digest: replayDigest(Data(draft.utf8)))
             next.outcome = .unknown
             next.interruption = nil
+            next.silent = nil
             next.original = draft
             next.draft = ""
         }
@@ -198,6 +254,24 @@ public final class DesktopSession {
         do { try apply(JSONDecoder().decode(Page.self, from: bytes)) }
         catch { disconnect(); throw error }
     }
+
+    private func completedTurn(_ page: Page, base: Int) throws -> DesktopLedger.Ending {
+        if page.settledThrough != nil {
+            guard let ending = ledger.endings[base + 1], ending != .interrupted else { throw Problem.invalid }
+            return ending
+        }
+        // Older managers have receipts but no structured effects. The answer
+        // must belong to this owner, not a later turn on the same stream.
+        let suffix = (history + page.rows).dropFirst(base + 1).prefix { $0.kind != .owner }
+        if suffix.count == 1, let row = suffix.first, row.kind == .notice,
+           row.body == DesktopLedger.emptyStop { return .noReply }
+        guard suffix.contains(where: { $0.kind == .answer && !$0.body.isEmpty }),
+              !suffix.contains(where: { $0.kind == .notice &&
+                  ($0.body == DesktopLedger.interruption || $0.body == DesktopLedger.emptyStop) })
+        else { throw Problem.invalid }
+        return .reply
+    }
+
     private func apply(_ p: Page) throws {
         guard let q = request, p.v == 1, p.stream == state.stream, p.request == q.request,
               p.epoch >= state.epoch, p.epoch > 0, p.head >= state.head, q.after == history.count,
@@ -208,6 +282,8 @@ public final class DesktopSession {
               !p.composing || ((q.action == .claim || composing) && (q.action == .claim || state.epoch == p.epoch)),
               !(p.composing && p.mayClaim) else { throw Problem.invalid }
         for (i, row) in p.rows.enumerated() where row.seq != history.count + i + 1 { throw Problem.invalid }
+        try ledger.apply(p.rows, after: q.after, head: p.head, through: p.settledThrough,
+                         status: p.status, snapshot: snapshot != nil)
         if let snapshot {
             // A snapshot stream is immutable. Never advance the saved head
             // or reveal even one page before verifying the whole projection.
@@ -224,39 +300,72 @@ public final class DesktopSession {
         var next = state
         if let r = p.receipt {
             guard let key = q.lookup, key == state.key, r.id == key.id, r.epoch == key.epoch,
-                  r.base == key.base, r.digest == key.digest, r.status != .unknown, r.status == .rejected || p.head > r.base,
+                  r.base >= 0, r.base == key.base, r.digest == key.digest, r.status != .unknown,
+                  r.status == .rejected || p.head > r.base,
                   r.status != .accepted || p.status == .running || p.status == .held,
                   !(r.status == .rejected && state.outcome == .accepted) else { throw Problem.invalid }
+            let cursor = history.count + p.rows.count
+            if let previous = state.completing {
+                guard r.status == .completed, (p.settledThrough ?? 0) >= (previous.through ?? 0) else { throw Problem.invalid }
+            }
+            if r.status != .rejected {
+                if let through = p.settledThrough {
+                    guard (r.status != .accepted) == (r.base < through) else { throw Problem.invalid }
+                }
+                // Interruptions recheck the entire prefix at their pinned end below.
+                if r.status != .interrupted && r.base < cursor {
+                    let owner = r.base < history.count ? history[r.base] : p.rows[r.base - history.count]
+                    guard owner.kind == .owner, p.settledThrough == nil || owner.evidence?.outcome == .admitted,
+                          replayDigest(Data(owner.body.utf8)) == r.digest else { throw Problem.invalid }
+                }
+            }
             if r.status == .interrupted {
                 guard q.action == .read, let end = r.end, key.epoch > 0, key.epoch < p.epoch,
                       key.base >= 0, end > key.base, end - key.base >= 4,
                       end > history.count, end <= p.head, !p.composing else { throw Problem.invalid }
-                let stop = Interruption(key: key, end: end)
-                guard state.checking == nil || state.checking == stop else { throw Problem.invalid }
-                // A previous release must not ignore a partial verification.
-                next.version = 2
-                next.checking = stop
+                if let prior = state.checking {
+                    guard prior.key == key, prior.end == end, (p.settledThrough ?? 0) >= (prior.through ?? 0)
+                    else { throw Problem.invalid }
+                }
+                // A previous release must not ignore a partial verification
+                // or retire a typed interruption using only legacy rows.
+                next.version = p.settledThrough == nil ? 2 : 3
+                next.checking = Interruption(key: key, end: end, through: p.settledThrough)
             } else {
                 guard r.end == nil, state.checking == nil else { throw Problem.invalid }
-                next.outcome = r.status
-                if r.status != .accepted { next.key = nil }
-                if r.status != .rejected { next.original = nil }
+                if r.status == .completed && cursor < p.head {
+                    // Preserve the lookup, original and second draft until
+                    // the owner row and the whole turn are accounted for.
+                    next.version = 3
+                    next.completing = Completion(through: p.settledThrough)
+                } else {
+                    if r.status == .completed {
+                        let ending = try completedTurn(p, base: r.base)
+                        next.silent = ending == .noReply ? true : nil
+                    }
+                    next.version = 1
+                    next.completing = nil
+                    next.outcome = r.status
+                    if r.status != .accepted { next.key = nil }
+                    if r.status != .rejected { next.original = nil }
+                }
             }
-        } else if state.checking != nil || (q.lookup != nil && state.outcome == .accepted) { throw Problem.invalid }
+        } else if state.checking != nil || state.completing != nil ||
+                    (q.lookup != nil && state.outcome == .accepted) { throw Problem.invalid }
         // A receipt alone must not retire the pending draft. Verify the actual
         // owner bytes and terminal notice, even across a multipage reconnect.
         if let stop = next.checking ?? state.interruption, history.count < stop.end, history.count + p.rows.count >= stop.end {
             let rows = history + p.rows
             let owner = rows[stop.key.base], notice = rows[stop.end - 1]
             let activity = rows[(stop.key.base + 1)..<(stop.end - 1)]
-            let notices = ["Compacting context", "Context compacted", "Interrupted · inspect before continuing",
-                           "Model stopped · inspect before continuing", "Quota stop · inspect before continuing"]
             guard owner.kind == .owner, replayDigest(Data(owner.body.utf8)) == stop.key.digest,
                   activity.allSatisfy({ $0.kind == .tool || $0.kind == .answer ||
-                      ($0.kind == .notice && notices.contains($0.body)) }),
+                      ($0.kind == .notice && DesktopLedger.allowedNotices.contains($0.body)) }),
                   activity.filter({ $0.kind == .tool }).count >= 2,
-                  notice.kind == .notice,
-                  notice.body == "Interrupted before a final reply. Recorded tool activity is preserved. The last model request is unconfirmed. Do not resend."
+                  notice.kind == .notice, notice.body == DesktopLedger.interruption,
+                  (p.settledThrough ?? 0) >= (stop.through ?? 0),
+                  p.settledThrough == nil || (notice.evidence?.outcome == .interrupted &&
+                      notice.evidence?.turn == owner.seq && ledger.endings[owner.seq] == .interrupted)
             else { throw Problem.invalid }
             next.key = nil
             next.original = nil
@@ -274,7 +383,7 @@ public final class DesktopSession {
             return
         }
         if state.head != p.head || state.epoch != p.epoch || state.outcome != next.outcome ||
-            state.checking != next.checking { try commit(next) }
+            state.checking != next.checking || state.completing != next.completing { try commit(next) }
         history.append(contentsOf: p.rows)
         if boundary == nil { boundary = p.head }
         visible = history.count >= (boundary ?? p.head)
@@ -301,6 +410,7 @@ public final class DesktopSession {
         private var writer = false
         private var receipt: Receipt?
         private var step = 0
+        private var settledThrough: Int?
         private var rows = [
             DesktopRow(seq: 1, kind: .owner, body: "Can we keep reading while a check runs?"),
             DesktopRow(seq: 2, kind: .answer, body: """
@@ -310,7 +420,7 @@ public final class DesktopSession {
                 Try **Disconnect** during the check. When the window reconnects, look for the result and your draft.
                 """)
         ]
-        public init() {}
+        public init(simulatedReceipts: Bool = false) { settledThrough = simulatedReceipts ? 0 : nil }
         public func disconnect() { writer = false }
         public func exchange(_ bytes: Data) throws -> Data {
             let query = try JSONDecoder().decode(Query.self, from: bytes)
@@ -320,13 +430,23 @@ public final class DesktopSession {
                 guard writer, let key = query.lookup, let text = query.text,
                       step == 0, key.base == rows.count else { throw Problem.invalid }
                 receipt = Receipt(id: key.id, epoch: key.epoch, base: key.base, digest: key.digest, status: .accepted)
-                rows.append(DesktopRow(seq: rows.count + 1, kind: .owner, body: text))
-                rows.append(DesktopRow(seq: rows.count + 1, kind: .tool, body: "Sample check · started"))
+                let turn = key.base + 1
+                let admitted = DesktopEvidence(turn: turn, outcome: .admitted)
+                let reserved = DesktopEvidence(turn: turn, call: turn + 1, tool: .bash, outcome: .reserved)
+                rows.append(DesktopRow(seq: turn, kind: .owner, body: text,
+                                       evidence: settledThrough == nil ? nil : admitted))
+                rows.append(DesktopRow(seq: turn + 1, kind: .tool, body: "Sample check · started",
+                                       evidence: settledThrough == nil ? nil : reserved))
                 step = 20
             } else if step > 0, let previous = receipt {
                 step -= 1
                 if step == 0 {
-                    rows.append(DesktopRow(seq: rows.count + 1, kind: .tool, body: "Sample check · finished"))
+                    let turn = previous.base + 1
+                    let passed = DesktopEvidence(turn: turn, call: turn + 1, tool: .bash, outcome: .testsPassed,
+                        counts: .init(tests: 3, pass: 3, fail: 0, skipped: 0, durationMs: 42, scope: .noPtyOrPeer))
+                    if settledThrough != nil { settledThrough = turn }
+                    rows.append(DesktopRow(seq: rows.count + 1, kind: .tool, body: "Sample check · finished",
+                                           evidence: settledThrough == nil ? nil : passed))
                     rows.append(DesktopRow(seq: rows.count + 1, kind: .answer,
                         body: "**Sample check passed.** This is a simulated reply. No files were touched."))
                     receipt = Receipt(id: previous.id, epoch: previous.epoch, base: previous.base,
@@ -337,7 +457,8 @@ public final class DesktopSession {
                               receipt: query.lookup?.id == receipt?.id ? receipt : nil,
                               rows: Array(rows.dropFirst(query.after).prefix(96)),
                               status: step == 0 ? .idle : .running, composing: writer, mayClaim: !writer,
-                              progress: step == 0 ? "" : "Checking sample \(21 - step) of 20…")
+                              progress: step == 0 ? "" : "Checking sample \(21 - step) of 20…",
+                              settledThrough: settledThrough)
             return try JSONEncoder().encode(result)
         }
     }

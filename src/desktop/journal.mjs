@@ -6,7 +6,7 @@ import { transaction } from '../store.mjs';
 import { check, exact, identifier, position } from './checks.mjs';
 import { validateOrigin, validateState, verifyBoundary, verifyInterruption } from './authority.mjs';
 import { digest, fingerprint, sha } from './inventory.mjs';
-import { denialHash, summarizeEffects } from './effects.mjs';
+import { denialHash, summarizeEffects, validateVerdict } from './effects.mjs';
 export { check, exact, identifier, position } from './checks.mjs';
 
 export const frameLimit = 524288;
@@ -20,6 +20,31 @@ export function prompt(text) {
   check(typeof text === 'string' && text.isWellFormed() && text.length <= 32000 && !text.includes('\0')
     && /[^\p{White_Space}\uFEFF]/u.test(text));
 }
+
+// Only for a validated reserve/record pair on the private broker channel.
+// Use stream-local row positions, never provider IDs, paths or digests.
+function toolReceipt(turn, call, reserve, record, verdict) {
+  const tool = reserve.name;
+  const declined = record?.result === denialHash;
+  const status = !record ? 'started' : declined ? 'declined · no action' : 'finished';
+  const evidence = { turn, call, tool, outcome: 'recorded' };
+  if (!record) evidence.outcome = 'reserved';
+  else if (declined) evidence.outcome = 'declined';
+  else if (tool === 'edit' || tool === 'write') {
+    evidence.outcome = record.after === reserve.before ? 'unchanged' : 'changed';
+  } else if (verdict) {
+    evidence.outcome = verdict.kind === 'tests' && verdict.passed && !verdict.counts
+      ? 'runnerSucceeded' : verdict.kind + (verdict.passed ? 'Passed' : 'Failed');
+    if (verdict.line) evidence.line = verdict.line;
+    if (verdict.counts) evidence.counts = { ...verdict.counts };
+  }
+  return { body: `${tool} · ${status}`, evidence };
+}
+
+// Keep the v2 effect ledger and worker proof format unchanged. A typed check
+// lives in its paired, independently witnessed tool event in the SAME commit.
+// Never decode owner, worker, imported tool history or assistant text this way.
+const checkedEvent = verdict => JSON.stringify({ v: 1, check: verdict });
 
 // One private journal per immutable stream. History is append-only; revoke the
 // entire stream before editing, withdrawing or replacing any historical data.
@@ -134,6 +159,8 @@ export function journal(dir, stream, create = false, witnessDir, origin = null, 
         (kind='answer' OR (kind='notice' AND body=?))))`).get(origin ? noReply.body : null));
     let state = origin?.initial;
     const interruptions = new Map();
+    const activity = new Map();
+    let settledThrough = 0;
     function verifySeed() {
       const rows = db.prepare('SELECT seq,kind,body FROM rows WHERE op IS NULL ORDER BY seq').all();
       check(rows.every(({ seq }, i) => seq === i + 1) &&
@@ -147,6 +174,26 @@ export function journal(dir, stream, create = false, witnessDir, origin = null, 
         return JSON.parse(entry);
       });
     }
+    // Rebuild the public projection only after verifying both witness chains.
+    // No persistence of the projection or changes to the transcript sequence.
+    function restoreActivity(id, turn, entries) {
+      check(turn > settledThrough);
+      const rows = db.prepare("SELECT seq,body FROM rows WHERE op=? AND kind='tool' ORDER BY seq").all(id);
+      check(rows.length === entries.length);
+      for (const [i, row] of rows.entries()) {
+        const start = i - i % 2, reserve = entries[start], record = i % 2 ? entries[i] : undefined;
+        let verdict;
+        if (record && row.body.startsWith('{')) {
+          const envelope = JSON.parse(row.body);
+          verdict = envelope.check;
+          check(row.body === checkedEvent(verdict));
+          validateVerdict(reserve, record, verdict);
+        }
+        const item = toolReceipt(turn, rows[start].seq, reserve, record, verdict);
+        check(row.seq > turn && (verdict || row.body === item.body));
+        activity.set(row.seq, item);
+      }
+    }
     function validateTurn(id, checkpoint, proof) {
       exact(proof, ['before', 'after', 'answerRows', 'answerHash', 'toolHash', 'toolCount', 'rowsHash']);
       validateState(proof.before);
@@ -154,7 +201,8 @@ export function journal(dir, stream, create = false, witnessDir, origin = null, 
       check(fingerprint(proof.before) === fingerprint(state) && proof.after.checkpoint === checkpoint &&
         state.checkpoint !== checkpoint && sha(proof.toolHash) && position(proof.toolCount) &&
         position(proof.answerRows));
-      const audit = summarizeEffects(effects(id), state.workspaceHash);
+      const entries = effects(id);
+      const audit = summarizeEffects(entries, state.workspaceHash);
       check(!audit.pending && proof.toolHash === audit.toolHash && proof.toolCount === audit.toolCount &&
         proof.after.workspaceHash === audit.workspaceHash);
       const rows = db.prepare("SELECT kind,body FROM rows WHERE op=? AND kind<>'owner' ORDER BY seq").all(id);
@@ -164,9 +212,11 @@ export function journal(dir, stream, create = false, witnessDir, origin = null, 
       if (!proof.answerRows) {
         check(!proof.toolCount && proof.answerHash === digest('') && fingerprint(rows) === fingerprint([noReply]));
       } else {
-        check(answers.length >= proof.answerRows && !rows.some(r => r.kind === 'notice' && r.body === noReply.body) &&
+        check(answers.length >= proof.answerRows && !rows.some(r => r.kind === 'notice' &&
+          (r.body === noReply.body || r.body === interrupted.body)) &&
           digest(answers.slice(-proof.answerRows).map(r => r.body).join('')) === proof.answerHash);
       }
+      return entries;
     }
     // Only a fresh offline pair can contain this disposition. The live
     // transition trigger still admits only accepted -> completed.
@@ -188,7 +238,7 @@ export function journal(dir, stream, create = false, witnessDir, origin = null, 
       check(!db.prepare(`SELECT 1 FROM decisions WHERE status<>'rejected' AND id<>? AND
         ((base>=? AND epoch<=?) OR (base<? AND epoch>?))`).get(id, base, epoch, base, epoch));
       interruptions.set(id, { end: p.end, proof: fingerprint(proof) });
-      return p.after;
+      return entries;
     }
     if (!origin) check(!db.prepare("SELECT 1 FROM decisions WHERE status='interrupted'").get());
     if (origin) {
@@ -199,6 +249,7 @@ export function journal(dir, stream, create = false, witnessDir, origin = null, 
         check(fingerprint([seq, kind, body, op]) === digest);
       }
       if (initial.checkpoint) verifySeed();
+      check(!db.prepare("SELECT 1 FROM rows WHERE op IS NOT NULL AND kind='answer' AND body=''").get());
       check(db.prepare('SELECT count(*) AS n FROM witness.effects').get().n ===
         db.prepare('SELECT count(*) AS n FROM main.effects').get().n);
       check(!db.prepare(`SELECT 1 FROM main.effects JOIN decisions USING(id) WHERE status='rejected'`).get());
@@ -215,18 +266,21 @@ export function journal(dir, stream, create = false, witnessDir, origin = null, 
       }
       let crossed = false;
       for (const decision of terminal) {
-        const { id, epoch } = decision;
+        const { id, epoch, base } = decision;
         if (boundary) check(crossed === (epoch > boundary.move.epoch));
         const { proof, digest: proofHash } = db.prepare(`SELECT proof,digest FROM main.proofs
           JOIN witness.proofs USING(id) WHERE id=?`).get(id);
         check(digest(proof) === proofHash);
-        const record = JSON.parse(proof);
-        if (decision.status === 'interrupted') {
-          state = validateInterrupted(decision, record);
+        const verified = JSON.parse(proof);
+        const stopped = decision.status === 'interrupted';
+        const entries = stopped ? validateInterrupted(decision, verified) : validateTurn(id, verified.after.checkpoint, verified);
+        restoreActivity(id, base + 1, entries);
+        settledThrough = base + 1;
+        if (stopped) {
+          state = verified.record.after;
           continue;
         }
-        validateTurn(id, record.after.checkpoint, record);
-        state = record.after;
+        state = verified.after;
         if (boundary && id === boundary.move.after) {
           const move = boundary.move;
           check(!crossed && epoch === move.epoch && proofHash === move.proof && state.workspaceHash !== move.workspaceHash);
@@ -236,7 +290,12 @@ export function journal(dir, stream, create = false, witnessDir, origin = null, 
       }
       if (boundary) check(crossed && initial.epoch >= boundary.move.epoch &&
         !db.prepare("SELECT 1 FROM decisions WHERE status='accepted' AND epoch<=?").get(boundary.move.epoch));
-      if (pending()) summarizeEffects(effects(pending()), state.workspaceHash);
+      const active = pending();
+      if (active) {
+        const entries = effects(active);
+        summarizeEffects(entries, state.workspaceHash);
+        restoreActivity(active, db.prepare('SELECT base FROM decisions WHERE id=?').get(active).base + 1, entries);
+      }
       check(initial.checkpoint === state.checkpoint || (!initial.checkpoint && !terminal.length && (create || !initial.clean)));
     }
     const held = !initial.clean || !!pending();
@@ -273,12 +332,14 @@ export function journal(dir, stream, create = false, witnessDir, origin = null, 
         body.isWellFormed() && !body.includes('\0') && body.length <= 64000);
       const { lastInsertRowid: seq } = db.prepare('INSERT INTO rows(kind,body,op) VALUES(?,?,?)').run(kind, body, op);
       if (origin) db.prepare('INSERT INTO witness.events VALUES(?,?)').run(seq, fingerprint([seq, kind, body, op]));
+      return seq;
     };
     // Initial history cannot be published half-imported. A failed import
     // leaves the binding incomplete and forces inspection, never auto-adoption.
     return {
       stream, epoch, head, pending, held, checkpoint: initial.checkpoint, origin, challenge,
       get state() { return state; },
+      get settledThrough() { return settledThrough; },
       hasDecision: () => !!db.prepare('SELECT 1 FROM decisions LIMIT 1').get(),
       seed(kind, text) {
         check(!held && !info().checkpoint);
@@ -309,21 +370,32 @@ export function journal(dir, stream, create = false, witnessDir, origin = null, 
       },
       event(id, kind, text) {
         check(!held && pending() === id && identifier(id) && kind !== 'owner' && (!origin || kind !== 'tool'));
+        check(!origin || kind !== 'answer' || text !== '');
+        check(kind !== 'notice' || text !== interrupted.body);
         transaction(db, () => add(kind, text, id));
       },
       effect(id, entry) {
         check(origin?.scope === 'development' && !held && identifier(id) && pending() === id);
-        transaction(db, () => {
+        const { seq, item } = transaction(db, () => {
           const prior = effects(id);
-          summarizeEffects([...prior, entry], state.workspaceHash);
-          const record = JSON.stringify(entry);
+          let verdict, effect = entry;
+          if (Object.hasOwn(entry, 'check')) {
+            exact(entry, ['action', 'call', 'result', 'after', 'check']);
+            ({ check: verdict, ...effect } = entry);
+            validateVerdict(prior.at(-1), effect, verdict);
+          }
+          summarizeEffects([...prior, effect], state.workspaceHash);
+          const record = JSON.stringify(effect);
           db.prepare('INSERT INTO main.effects VALUES(?,?,?)').run(id, prior.length, record);
           db.prepare('INSERT INTO witness.effects VALUES(?,?,?)').run(id, prior.length, digest(record));
-          const starting = entry.action === 'reserve';
-          const name = starting ? entry.name : prior.at(-1).name;
-          const status = starting ? 'started' : entry.result === denialHash ? 'declined · no action' : 'finished';
-          add('tool', `${name} · ${status}`, id);
+          const starting = effect.action === 'reserve';
+          const call = starting ? head() + 1 : db.prepare("SELECT max(seq) n FROM rows WHERE op=? AND kind='tool'").get(id).n;
+          const item = toolReceipt(lookup(id).base + 1, call, starting ? effect : prior.at(-1),
+            starting ? undefined : effect, verdict);
+          const seq = add('tool', verdict ? checkedEvent(verdict) : item.body, id);
+          return { seq, item };
         });
+        activity.set(seq, item); // never project rolled-back evidence
       },
       effects,
       finish(id, checkpoint, proof) {
@@ -338,7 +410,10 @@ export function journal(dir, stream, create = false, witnessDir, origin = null, 
           check(db.prepare("UPDATE decisions SET status='completed' WHERE id=? AND status='accepted'").run(id).changes === 1);
           db.prepare('UPDATE binding SET checkpoint=?').run(checkpoint);
         });
-        if (origin) state = proof.after;
+        if (origin) {
+          state = proof.after;
+          settledThrough = lookup(id).base + 1;
+        }
       },
       page(after, key) {
         check(info().checkpoint && position(after) && after <= head());
@@ -356,7 +431,23 @@ export function journal(dir, stream, create = false, witnessDir, origin = null, 
         }
         const rows = [];
         let bytes = 0;
-        for (const row of db.prepare('SELECT seq,kind,body FROM rows WHERE seq>? ORDER BY seq LIMIT 96').iterate(after)) {
+        for (const { op, ...row } of db.prepare('SELECT seq,kind,body,op FROM rows WHERE seq>? ORDER BY seq LIMIT 96').iterate(after)) {
+          if (origin?.scope === 'development' && op !== null) {
+            if (row.kind === 'owner') row.evidence = { turn: row.seq, outcome: 'admitted' };
+            if (row.kind === 'notice' && (row.body === noReply.body || row.body === interrupted.body)) {
+              // An empty stop can precede its proof; it is not terminal until
+              // the watermark covers this turn. Interruptions are offline only.
+              if (row.body === interrupted.body) check(interruptions.get(op)?.end === row.seq);
+              row.evidence = { turn: lookup(op).base + 1,
+                outcome: row.body === interrupted.body ? 'interrupted' : 'noReply' };
+            }
+            if (row.kind === 'tool') {
+              const item = activity.get(row.seq);
+              check(item);
+              row.body = item.body;
+              row.evidence = structuredClone(item.evidence);
+            }
+          }
           bytes += Buffer.byteLength(JSON.stringify(row)) + 1;
           if (bytes > frameLimit - 65536) break;
           rows.push(row);

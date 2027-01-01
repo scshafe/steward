@@ -102,13 +102,51 @@ conversation turn is not proof that an external effect succeeded.
 
 An interrupted receipt binds the original admission, never a new submission.
 Only a later epoch may deliver it. An updated reader pins that lookup and
-notice position even across restarts during pagination (bookmark version 2).
+notice position even across restarts during pagination (bookmark version 2
+or 3, as described below).
 It retires the lookup only after verifying the matching owner bytes, activity
 and interruption notice. It keeps the second draft and anchor and requires a
 new composing gesture. Older clients cannot read the new receipt or a partial
 verification. Update the enrolled reader first. After verification, version 1
 fields have no pending or restorable request. Downgrading and resaving can
 lose the optional local interruption indicator but not the journal notice.
+
+### Optional execution evidence
+
+Witnessed development pages also carry `settledThrough`: zero, or the **owner
+row sequence** of the latest terminal admission. This includes certified
+interruptions. The manager serializes turns, so every earlier admission also
+has a disposition. The watermark can advance on an empty page, without a new
+row. It must never decrease on a connection. Other managers omit this field.
+Snapshots cannot include execution evidence.
+
+On these pages, managed rows may carry `evidence` in addition to the original
+`seq,kind,body`. `turn` is the corresponding owner sequence. No provider ID,
+operation UUID, argument, path, digest or raw result is part of this projection.
+
+| Row | Evidence |
+| --- | --- |
+| Owner | `{turn,outcome:"admitted"}`. Admission alone says nothing about completion. |
+| Tool reservation | `{turn,call,tool,outcome:"reserved"}`. `call` is this row's sequence. |
+| Tool record | Same `turn,call,tool`; `outcome` is `recorded`, `declined`, `changed`, `unchanged`, `syntaxPassed`, `syntaxFailed` (plus `line`), `testsPassed`, `testsFailed` or `runnerSucceeded`. |
+| Special notice | `{turn,outcome:"noReply"}` for the single empty-stop notice, or `{turn,outcome:"interrupted"}` at the signed interruption endpoint. |
+
+The client checks each reservation/record pair, even across page boundaries.
+It keeps both rows for protocol checks and shows one activity at the
+reservation, remapping an anchor on the result to that position. The owner
+status is a separate, neutral conversation receipt. An intermediate answer
+cannot convert an interruption into a completion. A silent stop requires the
+exact notice, no other activity and a covering watermark. A missing tool
+result on a held turn remains unresolved. Text in a reply, a historical tool
+row or provisional progress cannot attest execution.
+
+On a paginated reconnect, keep the pending lookup until the exact owner
+bytes and the completed turn have been checked. A partial completion or
+typed interruption uses bookmark version 3, pinning any observed evidence
+requirement across disconnects. A partial legacy interruption still uses
+version 2. A client that does not recognize the version must stop. Return
+to version 1 after verification, keeping the next draft and anchor. These
+checks never submit or restore an interrupted or completed message.
 
 ## Private operator inputs and cutover
 
@@ -282,6 +320,28 @@ The manager stores no raw tool arguments or outputs. Each broker request waits
 for an acknowledgement of that exact frame. A lone reservation means an
 unknown outcome. A recorded edit with a missing conversational completion
 is still held. Inspect the two records independently; neither permits replay.
+
+For a scoped syntax or test command, the broker's `record` also carries
+`check:{kind,passed}` with optional `counts` for tests or `line` for a parser
+failure. The manager verifies the call, arguments, unchanged workspace and
+**exact** result digest reconstructed from these fields. It writes the check
+as a private `{v:1,check}` tool event in the same witnessed transaction as
+the ordinary effect. This preserves the worker trace and proof format.
+Reopen repeats the check, including on pending and interrupted turns.
+Untyped historical checks remain `recorded` with no inferred verdict.
+A typed rehearsal result containing extra diagnostics or differently
+formatted counts fails verification unless its bytes were already canonical.
+Preserve the rejected pair for inspection; never strip the verdict or
+reinterpret a mismatch as a legacy record.
+
+The isolated runner's correlated exit verdict is authoritative. Only a
+recognized, consistent summary trailer can add `tests,pass,fail,skipped,
+durationMs,scope` to `counts`. `noPty` and `noPtyOrPeer` identify the excluded
+checks. The broker returns a canonical summary to the worker, omitting
+diagnostic text and test names. Success without usable counters, including
+zero executed tests, is a neutral `runnerSucceeded`, not proof of passing
+tests. A failed runner still reports failure even without counters. These
+subset checks do not replace full independent verification.
 
 ## Recovery and removal
 
