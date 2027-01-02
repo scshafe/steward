@@ -7,8 +7,14 @@ enum ReadingPreferences {
     static let divider = "reading.leftFraction"
 }
 
-// Keep section IDs distinct from the integer activity IDs used by readingRow.
-private enum ReadingEdge: Hashable { case tail, chapter(Int?) }
+private enum ReadingEdge: Hashable { case tail }
+
+// The host rotates its opaque projection/grant tokens on same-count changes
+// too. Sample projections live in Conversation, independent of the editor.
+private struct ReadingUpdate: Equatable {
+    let revision: [UUID]
+    let count: Int
+}
 
 // Recreate the shortcut registration, not the scroll view that contains it.
 private struct ReadingShortcutID: Hashable {
@@ -43,8 +49,12 @@ struct TranscriptSurface<Attachment: View, Composer: View>: View {
     @Environment(\.colorScheme) private var systemScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ScaledMetric(relativeTo: .body) private var scale: CGFloat = 1
+    @State private var markdown = ReadingBlockCache()
     @State private var location = ReadingLocation()
     @State private var locationOwner: UUID?
+    @State private var conversationWindow = ReadingWindow()
+    @State private var activityWindow = ReadingWindow()
+    @State private var browsing: (visit: ReadingLocation.Visit, row: Int)?
     @State private var entryGeneration: UInt64 = 0
     @State private var backGeneration: UInt64 = 0
     @GestureState private var dragFraction: Double? = nil
@@ -95,7 +105,8 @@ struct TranscriptSurface<Attachment: View, Composer: View>: View {
             HStack(spacing: 0) {
                 VStack(spacing: 0) {
                     if let transcript {
-                        conversation(transcript).id(identity).transition(.identity)
+                        conversation(transcript, viewport: CGSize(width: left, height: bounds.size.height))
+                            .id(identity).transition(.identity)
                     } else {
                         ContentUnavailableView("History hidden", systemImage: "lock")
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -108,15 +119,18 @@ struct TranscriptSurface<Attachment: View, Composer: View>: View {
                 if split, let transcript {
                     ReadingDivider(width: width, left: left, fraction: $fraction)
                         .gesture(resize(width: width))
-                    turnOutline(transcript)
+                    turnOutline(transcript, viewport: CGSize(width: max(0, width - left - ReadingSplit.divider),
+                                                              height: bounds.size.height))
                     .id(identity).frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(Color.paper).environment(\.colorScheme, terminalScheme)
                     .transition(.identity)
                 }
             }
         }
+        .onDisappear { markdown.reset() }
         .onChange(of: transcript == nil) {
             if transcript == nil {
+                markdown.reset()
                 locationOwner = nil
                 _ = location.contentChanged(in: nil)
             }
@@ -146,29 +160,45 @@ struct TranscriptSurface<Attachment: View, Composer: View>: View {
 
     // A copy or disclosure can outlive the other half of a displayed pair.
     private func sources(for row: ReadingTranscript.Row) -> (Entry) -> String? {
-        { part in
+        { [resolve] part in
             guard part.id == row.id || part.id == row.result?.id else { return nil }
-            if let result = row.result, checked(part.id == row.id ? result : row.entry) == nil { return nil }
-            return checked(part)
+            if let result = row.result {
+                let other = part.id == row.id ? result : row.entry
+                guard other.currentSource(using: resolve) != nil else { return nil }
+            }
+            return part.currentSource(using: resolve)
         }
     }
 
-    private func conversation(_ feed: ReadingTranscript) -> some View {
+    private func conversation(_ feed: ReadingTranscript, viewport: CGSize) -> some View {
         let terminal = mode == .terminal
+        let initial = locationOwner == identity ? location :
+            ReadingLocation(anchor: anchor, in: feed, followLatest: followLatest?.wrappedValue)
+        let detour = browsing.flatMap { $0.visit == initial.inspectionVisit ? feed.row(at: $0.row)?.id : nil }
+        let target = detour.map(ReadingLocation.Destination.row) ?? initial.destination
+        let cursor = (detour ?? initial.target).flatMap(feed.displayIndex) ?? (initial.following ? feed.displayed.count - 1 : 0)
+        let span = conversationWindow.range(around: cursor, count: feed.displayed.count)
+        let atEnd = span.upperBound == feed.displayed.count
+        // Editor grants can rotate without changing a single byte of Markdown.
+        // Keep shortcut closures fresh independently of the reader's cache.
+        let generation = [identity, feed.contentIdentity]
+        let update = ReadingUpdate(revision: shortcutRevision.isEmpty ? [feed.revision] : shortcutRevision,
+                                   count: feed.eventCount)
+        let textStyle = typography
         return ScrollViewReader { proxy in
             VStack(spacing: 0) {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: terminal ? 12 : 20) {
-                        ForEach(feed.rows) { row in
+                        ForEach(feed.displayed[span]) { row in
                             let link = mode == .split ? feed.receipt(for: row.id)?.id : nil
-                            TranscriptRow(row: row, mode: mode, style: typography, sample: sample,
+                            TranscriptRow(row: row, mode: mode, style: textStyle, sample: sample,
                                           visit: location.inspection == row.id ? location.inspectionVisit : nil,
                                           resolve: sources(for: row), edit: edit, link: link, jump: {
                                 location.showReceipt(for: row.id, in: feed, resolve: resolve)
-                            }, attachment: attachment(row.entry, mode))
+                            }, attachment: attachment(row.entry, mode), markdown: markdown, generation: generation)
                             .frame(maxWidth: .infinity, alignment: .leading).readingRow(row.id)
                         }
-                        if !progress.isEmpty {
+                        if atEnd && !progress.isEmpty {
                             VStack(alignment: .leading, spacing: 5) {
                                 Label("Provisional", systemImage: "clock").font(.callout).foregroundStyle(.secondary)
                                 Text(verbatim: progress)
@@ -177,36 +207,53 @@ struct TranscriptSurface<Attachment: View, Composer: View>: View {
                             }
                             .textSelection(.disabled).allowsHitTesting(false).accessibilityElement(children: .combine)
                         }
-                        Color.clear.frame(height: 1).id(ReadingEdge.tail).accessibilityHidden(true)
+                        if atEnd { Color.clear.frame(height: 1).id(ReadingEdge.tail).accessibilityHidden(true) }
                     }
-                    .onReadingScroll { position in
-                        if let entry = location.observe(position, origin: .user, in: feed, resolve: resolve) {
+                    .onReadingScroll(keeping: target, start: span.lowerBound, viewport: viewport, dragging: dragFraction != nil,
+                                     recover: { requested in
+                        guard locationOwner == identity, requested == target else { return }
+                        scroll(requested, proxy)
+                    }) { position in
+                        guard locationOwner == identity, let index = feed.displayIndex(of: position) else { return false }
+                        if let visit = location.inspectionVisit {
+                            guard detour != position, feed.row(at: position)?.isCurrent(using: resolve) == true else { return false }
+                            browsing = (visit, position)
+                        } else if let entry = location.observe(position, origin: .user, in: feed, resolve: resolve) {
                             bookmark(entry)
-                        }
+                        } else { return false }
+                        return conversationWindow.range(around: index, count: feed.displayed.count).lowerBound != span.lowerBound
                     }
                     .frame(maxWidth: terminal ? .infinity : style.width)
                     .padding(.horizontal, terminal ? 16 : 24).padding(.vertical, terminal ? 16 : 24)
                     .frame(maxWidth: .infinity)
                 }
                 .accessibilityLabel(terminal ? "Terminal transcript, not a shell" : "Conversation")
-                if followLatest != nil || !feed.rows.isEmpty { controls(feed, proxy) }
+                if followLatest != nil || !feed.displayed.isEmpty { controls(feed, proxy) }
             }
             .onAppear {
+                conversationWindow.remember(span)
                 if locationOwner != identity {
                     location = ReadingLocation(anchor: anchor, in: feed, followLatest: followLatest?.wrappedValue)
                     locationOwner = identity
                 }
                 scroll(location.destination, proxy)
             }
+            .onChange(of: span.lowerBound) {
+                conversationWindow.remember(span)
+            }
             .onChange(of: anchor) { alignWithHost(feed, proxy) }
             .onChange(of: followLatest?.wrappedValue) { alignWithHost(feed, proxy) }
-            .onChange(of: feed.entries) {
-                // Samples have no host revision. Observe replacements as well as appends.
+            .onChange(of: generation, initial: true) { _, value in markdown.synchronize(value) }
+            .onChange(of: update) {
                 if shortcutRevision.isEmpty { entryGeneration &+= 1 }
                 scroll(location.contentChanged(in: feed), proxy)
             }
-            .onChange(of: progress) { scroll(location.contentChanged(in: feed), proxy) }
+            .onChange(of: progress) {
+                // Streaming text cannot change pairing, visits or bookmarks.
+                if location.following && location.inspection == nil { scroll(.tail, proxy) }
+            }
             .onChange(of: location.inspectionVisit) {
+                browsing = nil
                 if location.inspection != nil { scroll(location.destination, proxy) }
             }
             .onChange(of: mode) {
@@ -223,7 +270,7 @@ struct TranscriptSurface<Attachment: View, Composer: View>: View {
                   visible.isCurrent(using: resolve) else { return }
             proxy.scrollTo(id, anchor: .top)
         case .tail?:
-            guard let transcript, transcript.rows.last?.isCurrent(using: resolve) != false else { return }
+            guard let transcript, transcript.displayed.last?.isCurrent(using: resolve) != false else { return }
             proxy.scrollTo(ReadingEdge.tail, anchor: .bottom)
         case nil: break
         }
@@ -276,16 +323,16 @@ struct TranscriptSurface<Attachment: View, Composer: View>: View {
                     Button { step(1, in: feed, proxy) } label: { Label("Next row", systemImage: "chevron.down") }
                         .keyboardShortcut(.downArrow, modifiers: [.option, .command]).help("Next row · ⌥⌘↓")
                         .id(shortcutID(.next))
-                }.labelStyle(.iconOnly).disabled(feed.rows.isEmpty)
+                }.labelStyle(.iconOnly).disabled(feed.displayed.isEmpty)
                 if location.following {
                     Button {
-                        guard feed.rows.last?.isCurrent(using: resolve) != false else { return }
+                        guard feed.displayed.last?.isCurrent(using: resolve) != false else { return }
                         location.pause(in: feed)
                         followLatest.wrappedValue = false
                     } label: { Label("Pause scrolling", systemImage: "pause") }
                 }
                 Button {
-                    guard feed.rows.last?.isCurrent(using: resolve) != false else { return }
+                    guard feed.displayed.last?.isCurrent(using: resolve) != false else { return }
                     location.jumpToLatest()
                     followLatest.wrappedValue = true
                     scroll(location.destination, proxy)
@@ -295,7 +342,7 @@ struct TranscriptSurface<Attachment: View, Composer: View>: View {
                 }
                 .keyboardShortcut("j", modifiers: .command).help("Jump to latest · ⌘J").accessibilityLabel("Jump to latest")
                 .id(shortcutID(.latest))
-            } else if let last = feed.rows.last {
+            } else if let last = feed.displayed.last {
                 Button {
                     guard last.isCurrent(using: resolve) else { return }
                     location.navigate(to: last.id, in: feed)
@@ -308,30 +355,7 @@ struct TranscriptSurface<Attachment: View, Composer: View>: View {
             .padding(.horizontal, 20).padding(.vertical, 6)
     }
 
-    private struct ActivityTurn: Identifiable {
-        let owner: Int?
-        var id: ReadingEdge { .chapter(owner) }
-        var records: [ReadingTranscript.Row] = []
-    }
-
-    private func chapters(_ history: ReadingTranscript) -> [ActivityTurn] {
-        var outline: [ActivityTurn] = []
-        var chapter = ActivityTurn(owner: nil)
-        // Owner boundaries include messages without status. Summarize only
-        // the displayed records, never an inferred number of operations.
-        for record in history.rows {
-            if record.entry.role == .owner {
-                if !chapter.records.isEmpty { outline.append(chapter) }
-                chapter = ActivityTurn(owner: record.id)
-            }
-            guard record.isActivity else { continue }
-            chapter.records.append(record)
-        }
-        if !chapter.records.isEmpty { outline.append(chapter) }
-        return outline
-    }
-
-    private func turnHeading(_ chapter: ActivityTurn) -> some View {
+    private func turnHeading(_ chapter: ReadingTranscript.Chapter) -> some View {
         HStack(alignment: .firstTextBaseline) {
             Text(verbatim: chapter.owner.map { "Turn #\($0)" } ?? "Introduction").fontWeight(.medium)
             Spacer(minLength: 4)
@@ -384,19 +408,24 @@ struct TranscriptSurface<Attachment: View, Composer: View>: View {
         outline.scrollTo(position, anchor: .center)
     }
 
-    private func turnOutline(_ feed: ReadingTranscript) -> some View {
-        let turns = chapters(feed)
+    private func turnOutline(_ feed: ReadingTranscript, viewport: CGSize) -> some View {
+        let activities = feed.activities
+        let focus = (locationOwner == identity ? location.execution : nil) ?? feed.issues.last?.id
+        let cursor = focus.flatMap(feed.activityIndex) ?? (activities.count - 1)
+        let span = activityWindow.range(around: cursor, count: activities.count)
+        let turns = feed.chapters(overlapping: span)
+        let issueCount = feed.issues.count
         return VStack(spacing: 0) {
             HStack {
                 Text("Execution").font(.headline).accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 4)
-                if !feed.attention.isEmpty {
+                if issueCount > 0 {
                     Button {
                         location.nextIssue(in: feed, resolve: checked)
                     } label: {
-                        Label("\(feed.attention.count)", systemImage: "exclamationmark.triangle")
+                        Label("\(issueCount)", systemImage: "exclamationmark.triangle")
                     }.buttonStyle(.plain).keyboardShortcut("e", modifiers: [.command, .shift])
-                        .accessibilityLabel("\(feed.attention.count) need attention. Show next issue")
+                        .accessibilityLabel("\(issueCount) need attention. Show next issue")
                         .help("Next item needing attention · ⇧⌘E")
                         .id(shortcutID(.nextIssue))
                 }
@@ -410,7 +439,7 @@ struct TranscriptSurface<Attachment: View, Composer: View>: View {
                         LazyVStack(alignment: .leading, spacing: 10, pinnedViews: [.sectionHeaders]) {
                             ForEach(turns) { chapter in
                                 Section {
-                                    ForEach(chapter.records) { record in
+                                    ForEach(activities[chapter.records.clamped(to: span)]) { record in
                                         turnRecord(record, history: feed).readingRow(record.id)
                                     }
                                 } header: {
@@ -418,13 +447,23 @@ struct TranscriptSurface<Attachment: View, Composer: View>: View {
                                 }
                             }
                         }
-                        .onReadingScroll { leadingEntry in
-                            guard locationOwner == identity else { return }
+                        .onReadingScroll(keeping: location.execution.map(ReadingLocation.Destination.row), start: span.lowerBound,
+                                         viewport: viewport, dragging: dragFraction != nil, recover: { target in
+                            guard case let .row(id) = target, location.execution == id else { return }
+                            revealChapter(in: feed, with: outline)
+                        }) { leadingEntry in
+                            guard locationOwner == identity, location.execution != leadingEntry,
+                                  let index = feed.activityIndex(of: leadingEntry) else { return false }
                             location.scrollExecution(to: leadingEntry, in: feed, resolve: resolve)
+                            return location.execution == leadingEntry &&
+                                activityWindow.range(around: index, count: activities.count).lowerBound != span.lowerBound
                         }
                         .padding(.horizontal, 14).padding(.bottom, 14)
                     }
                     .accessibilityLabel("Execution receipts by turn")
+                    .onChange(of: span.lowerBound, initial: true) {
+                        activityWindow.remember(span)
+                    }
                     // Wait for the conversation to initialize this reader, even
                     // when both panes appear together. Never replay a prior link.
                     .onChange(of: locationOwner, initial: true) { _, reader in

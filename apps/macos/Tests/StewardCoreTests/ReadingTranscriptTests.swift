@@ -7,6 +7,37 @@ final class ReadingTranscriptTests: XCTestCase {
 
     private func resolve(_ entry: Feed.Entry) -> String? { entry.source }
 
+    func testBothLayoutWindowsTraverseTheEntireProjectionIncludingALongTurn() throws {
+        let entries = ReadingWorkload.entries(0..<10_000)
+        let feed = Feed(entries)
+        XCTAssertEqual(feed.displayIndex(of: 2), feed.displayIndex(of: 3))
+        XCTAssertEqual(feed.activityIndex(of: 2), feed.activityIndex(of: 3))
+        XCTAssertNil(feed.activityIndex(of: 4))
+        var chat = ReadingWindow(), execution = ReadingWindow()
+        for i in feed.displayed.indices.reversed() {
+            let id = feed.displayed[i].id
+            let span = chat.range(around: try XCTUnwrap(feed.displayIndex(of: id)), count: feed.displayed.count)
+            XCTAssertTrue(span.contains(i))
+            XCTAssertLessThanOrEqual(span.count, 144)
+            chat.remember(span)
+        }
+        for projection in [feed, Feed((1...800).map { Feed.Entry($0, .notice, "Example") })] {
+            for i in projection.activities.indices {
+                let id = projection.activities[i].id
+                let span = execution.range(around: try XCTUnwrap(projection.activityIndex(of: id)),
+                                           count: projection.activities.count)
+                XCTAssertTrue(span.contains(i))
+                if span.lowerBound != execution.start || i == 0 {
+                    let indices = projection.chapters(overlapping: span).flatMap { $0.records.clamped(to: span) }
+                    XCTAssertEqual(indices, Array(span))
+                }
+                execution.remember(span)
+            }
+        }
+        XCTAssertTrue(Feed([]).chapters(overlapping: 0..<0).isEmpty)
+        XCTAssertEqual(execution.range(around: 0, count: 3), 0..<3)
+    }
+
     func testReaderCanInspectAnotherWritersReceiptAndReturnToTheMarkdownAnswer() throws {
         var conversation = try XCTUnwrap(Desk().sessions.first { $0.id == "receipts" })
         conversation.draft = "Keep **this** unsent"
@@ -307,6 +338,29 @@ final class ReadingTranscriptTests: XCTestCase {
         XCTAssertNil(place.inspectionVisit)
         XCTAssertNil(place.receiptVisit)
         XCTAssertEqual(place.execution, 2)
+    }
+
+    func testEveryCutOfTheBuoyExhibitIncludingHiddenResultBoundaries() throws {
+        let recovery = try XCTUnwrap(Desk().sessions.first { $0.id == "recovery" }?.readingTranscript)
+        let journal = recovery.entries
+        for split in 0...journal.count {
+            let head = Feed(Array(journal[..<split]))
+            let restored = try XCTUnwrap(head.updating(Array(journal[split...])))
+            XCTAssertEqual(restored.entries, journal)
+            XCTAssertEqual(restored.displayed.map(\.id), [1, 2, 3, 4, 5, 6, 8])
+            XCTAssertEqual(restored.issues.map(\.id), [1, 4])
+            XCTAssertEqual(restored.receipt(for: 3)?.id, 4)
+            XCTAssertEqual(restored.receipt(for: 8)?.id, 6)
+            XCTAssertEqual(restored.chapters.map(\.owner), [1, 5])
+            XCTAssertEqual(restored.chapters.map { restored.activities[$0.records].map(\.id) }, [[1, 2, 4], [5, 6]])
+            XCTAssertEqual(head.eventCount, split)
+        }
+        let pending = try XCTUnwrap(recovery.updating([], replacingFrom: 7))
+        XCTAssertNil(pending.row(at: 6)?.result)
+        XCTAssertNotNil(recovery.row(at: 6)?.result)
+        XCTAssertNil(pending.updating([journal[5]]), "Duplicate position on catch-up")
+        XCTAssertNil(pending.updating([journal[7], journal[6]]), "Reversed page")
+        XCTAssertNil(pending.updating([journal[0]], replacingFrom: 5), "Replacement precedes its boundary")
     }
 
     func testViewportUsesOnlyIntersectingRowsNotPaddingOrProgress() {

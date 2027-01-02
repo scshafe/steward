@@ -87,6 +87,10 @@ struct MarkdownBody: View {
 private struct InlineMarkdown: View, Equatable {
     let source: String
 
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.source.utf8.elementsEqual(rhs.source.utf8)
+    }
+
     var body: some View {
         let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
         guard var styled = try? AttributedString(markdown: source, options: options) else { return Text(verbatim: source) }
@@ -125,9 +129,15 @@ private struct CodeText: View, Equatable {
     let language, source: String
     let dark, highContrast: Bool
 
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.dark == rhs.dark && lhs.highContrast == rhs.highContrast &&
+            lhs.language == rhs.language && lhs.source.utf8.elementsEqual(rhs.source.utf8)
+    }
+
     var body: some View {
-        if highContrast { Text(verbatim: source) }
-        else { Text(styled) }
+        if highContrast || source.utf8.count >= 16_384 || language.lowercased() != "swift" {
+            Text(verbatim: source)
+        } else { Text(styled) }
     }
 
     private var styled: AttributedString {

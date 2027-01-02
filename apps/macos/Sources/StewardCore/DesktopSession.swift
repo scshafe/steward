@@ -158,8 +158,21 @@ public final class DesktopSession {
     public func isCurrent(_ access: ReadingAccess) -> Bool {
         visible && reading != nil && access.projection == projection
     }
-    private func rebuildReading() {
-        reading = ReadingTranscript(history.compactMap(readingEntry))
+    private var interruptionRow: Int? {
+        guard let stop = state.interruption, history.count >= stop.end else { return nil }
+        return stop.key.base + 1
+    }
+
+    // The wire cursor counts raw rows, including undisclosed stops and both
+    // halves of a call. Never use a visible row count to slice history.
+    private func refreshReading(from first: Int) {
+        if let reading, first > 1,
+           let updated = reading.updating(history[(first - 1)...].compactMap(readingEntry),
+                                          replacingFrom: first) {
+            self.reading = updated
+        } else {
+            reading = ReadingTranscript(history.compactMap(readingEntry))
+        }
         projection = UUID()
     }
     public func source(for entry: ReadingTranscript.Entry, from access: ReadingAccess) -> String? {
@@ -385,12 +398,12 @@ public final class DesktopSession {
         encoder.outputFormatting = [.withoutEscapingSlashes, .sortedKeys]
         let bytes = try encoder.encode(q)
         if action == .submit {
-            let replacingInterruption = state.interruption != nil
+            let replacingInterruption = interruptionRow
             try commit(next)
             revision = UUID()
             // A legacy interruption label depends on the saved lookup. The
             // next response may be a rejection without a single new row.
-            if replacingInterruption { rebuildReading() }
+            if let replacingInterruption { refreshReading(from: replacingInterruption) }
         }
         request = q
         return bytes
@@ -408,7 +421,9 @@ public final class DesktopSession {
         }
         // Older managers have receipts but no structured effects. The answer
         // must belong to this owner, not a later turn on the same stream.
-        let suffix = (history + page.rows).dropFirst(base + 1).prefix { $0.kind != .owner }
+        let start = base + 1
+        let suffix = (history.dropFirst(start) + page.rows.dropFirst(max(0, start - history.count)))
+            .prefix { $0.kind != .owner }
         if suffix.count == 1, let row = suffix.first, row.kind == .notice,
            row.body == DesktopLedger.emptyStop { return .noReply }
         var tail = DesktopLedger.ReplyTail.none
@@ -431,8 +446,11 @@ public final class DesktopSession {
               !p.composing || ((q.action == .claim || composing) && (q.action == .claim || state.epoch == p.epoch)),
               !(p.composing && p.mayClaim) else { throw Problem.invalid }
         for (i, row) in p.rows.enumerated() where row.seq != history.count + i + 1 { throw Problem.invalid }
-        let refreshReading = reading == nil || !p.rows.isEmpty || status != p.status ||
-            ledger.watermark != p.settledThrough || state.epoch != p.epoch
+        let reset = reading == nil || state.epoch != p.epoch
+        let changed = reset || !p.rows.isEmpty || status != p.status || ledger.watermark != p.settledThrough
+        let openTurn = ledger.openTurn
+        let held = status == .held && !behind
+        let priorStop = interruptionRow
         try ledger.apply(p.rows, after: q.after, head: p.head, through: p.settledThrough,
                          status: p.status, snapshot: snapshot != nil)
         if let snapshot {
@@ -576,7 +594,17 @@ public final class DesktopSession {
         progress = visible && !behind ? p.progress : ""
         // Settlement and controller loss can change the same rows in place.
         // Progress-only polls and keystrokes reuse the authorized projection.
-        if visible && refreshReading { rebuildReading() }
+        if visible && (changed || priorStop != interruptionRow) {
+            var first = reset ? 1 : q.after + 1
+            if let openTurn, ledger.endings[openTurn] != nil || held != (status == .held && !behind) ||
+                p.rows.contains(where: { ($0.evidence?.call ?? Int.max) <= q.after }) {
+                first = min(first, openTurn)
+            }
+            if priorStop != interruptionRow {
+                first = min(first, priorStop ?? first, interruptionRow ?? first)
+            }
+            refreshReading(from: first)
+        }
         composing = p.composing
         mayClaim = !readOnly && p.mayClaim
         request = nil

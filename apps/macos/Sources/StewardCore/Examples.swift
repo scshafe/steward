@@ -110,3 +110,84 @@ extension Conversation {
         ], anchor: 8, interim: [3])
     ] }
 }
+
+/// Indexed, entirely fictional input for the portable and native studies.
+/// A range can start between a reservation and its result: generating a
+/// catch-up page never requires rebuilding the skipped prefix.
+public enum ReadingWorkload {
+    public static let sizes = [100, 1_000, 5_000, 10_000]
+
+    /// Timed control and incremental paths use the same generated pages. Input
+    /// generation is outside the projection timer. No journal or prior feed is
+    /// held by this driver after withdrawal.
+    public struct Run {
+        public let rebuild: Bool
+        public private(set) var feed: ReadingTranscript?
+        public private(set) var projectionTime = Duration.zero
+        public var count: Int { feed?.eventCount ?? 0 }
+        public init(rebuild: Bool) { self.rebuild = rebuild }
+
+        public mutating func withdraw() {
+            feed = nil
+            projectionTime = .zero
+        }
+
+        public mutating func advance(to end: Int) {
+            guard end > count else { return }
+            let page = ReadingWorkload.entries(count..<end)
+            let clock = ContinuousClock()
+            let start = clock.now
+            if let previous = feed {
+                feed = rebuild ? ReadingTranscript(previous.entries + page) : previous.updating(page)
+            } else {
+                feed = ReadingTranscript(page)
+            }
+            projectionTime += start.duration(to: clock.now)
+        }
+    }
+
+    public static func progress(_ tick: Int) -> String {
+        "Provisional buoy sweep · \(tick) of 60\n" + String(repeating: "◇ ", count: tick % 31)
+    }
+
+    public static func entries(_ offsets: Range<Int>) -> [ReadingTranscript.Entry] {
+        offsets.map { offset -> ReadingTranscript.Entry in
+            let id = offset + 1, turn = offset / 10
+            let failed = turn % 4 == 1, interrupted = turn % 5 == 2
+            switch offset % 10 {
+            case 0:
+                return .init(id, .owner, "Review the fictional channel map for sector \(turn).",
+                             evidence: .turn(interrupted ? .interrupted : .completed))
+            case 1:
+                return .init(id, .tool, "Check sector \(turn)", evidence: .reserved(.check, .pending))
+            case 2:
+                return .init(id, .tool, "Sample chart check \(turn)", evidence: .result(call: id - 1, tool: .check,
+                    outcome: failed ? .testsFailed : .testsPassed, detail: failed ? "4 checks · 1 failed" : "4 checks · 4 passed"))
+            case 3:
+                return .init(id, .answer, "The **east marker** has a different label in sector \(turn).")
+            case 4:
+                return .init(id, .tool, "Read the fictional legend", evidence: .reserved(.read, .pending))
+            case 5:
+                return .init(id, .tool, "Blue · entrance\nAmber · shoal", evidence: .result(call: id - 1, tool: .read,
+                    outcome: .recorded, detail: "Two marker colors"))
+            case 6:
+                return .init(id, .tool, "Label change for sector \(turn)",
+                             evidence: .reserved(.edit, interrupted ? .unresolved : .pending))
+            case 7:
+                if interrupted { return .init(id, .answer, "Checking the label…", provisional: true) }
+                return .init(id, .tool, "Chart unchanged", evidence: .result(call: id - 1, tool: .edit,
+                    outcome: turn % 7 == 3 ? .refused : .unchanged, detail: "No change"))
+            case 8:
+                return turn % 3 == 0 ? .init(id, .notice, "Context compacted · earlier chart history retained")
+                    : .init(id, .tool, "Imported survey log · no receipt")
+            default:
+                if interrupted { return .init(id, .notice, "Disconnected during the survey · no confirmed result") }
+                if turn % 4 != 0 { return .init(id, .answer, "Sector \(turn): keep the two labels distinct.") }
+                let lines = (1...18).map { "- Marker **\($0)**: compare the `west` buoy with the blue entrance in sector \(turn)." }
+                let code = (1...16).map { "let marker\($0) = \(turn + $0) // fictional chart" }
+                return .init(id, .answer, "# Sector \(turn)\n## Legend\n" + lines.joined(separator: "\n")
+                    + "\n```swift\n" + code.joined(separator: "\n") + "\n```\n1. Keep both markers.\n2. Review at dusk.")
+            }
+        }
+    }
+}

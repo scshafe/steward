@@ -21,7 +21,7 @@ struct Reader: View {
 
     private var sampleReader: some View {
         let snapshot = session
-        let mapID = snapshot.events.first(where: \.hasMap)?.id
+        let mapID = snapshot.mapID
         return VStack(spacing: 0) {
             if let exercise = session.exercise {
                 LabBar(session: $session, exercise: exercise, identity: snapshot.readingIdentity)
@@ -112,6 +112,28 @@ private struct LabBar: View {
     }
 }
 
+// The study uses the same native input field, without a Send action.
+struct FictionalDraftField: View {
+    @Binding var text: String
+    let terminal: Bool
+    let font: Font
+    let height: CGFloat
+    var focus: FocusState<Bool>.Binding
+
+    var body: some View {
+        TextEditor(text: $text)
+            .font(font).scrollContentBackground(.hidden).autocorrectionDisabled()
+            .focused(focus).frame(height: height)
+            .overlay(alignment: .topLeading) {
+                if text.isEmpty {
+                    Text(terminal ? "Write a message, not a shell command…" : "Write a message…")
+                        .font(font).foregroundStyle(.secondary)
+                        .padding(.leading, 6).allowsHitTesting(false).accessibilityHidden(true)
+                }
+            }
+    }
+}
+
 private struct Composer: View {
     @Binding var session: Conversation
     let style: ReadingStyle
@@ -137,20 +159,10 @@ private struct Composer: View {
                         .frame(maxWidth: .infinity, alignment: .leading).padding(6)
                 }.frame(height: 108)
             } else {
-                TextEditor(text: Binding(get: { session.draft }, set: { session.updateDraft($0, from: editor) }))
-                    .font(editorFont)
-                    .scrollContentBackground(.hidden)
-                    .autocorrectionDisabled()
-                    .focused(focus)
+                FictionalDraftField(text: Binding(get: { session.draft }, set: { session.updateDraft($0, from: editor) }),
+                                     terminal: session.mode == .terminal, font: editorFont,
+                                     height: max(54, 3 * style.size * scale), focus: focus)
                     .accessibilityLabel("Fictional Markdown draft, Command Return to send demo")
-                    .frame(height: max(54, 3 * style.size * scale))
-                    .overlay(alignment: .topLeading) {
-                        if session.draft.isEmpty {
-                            Text(session.mode == .terminal ? "Write a message, not a shell command…" : "Write a message…")
-                                .font(editorFont).foregroundStyle(.secondary)
-                                .padding(.leading, 6).allowsHitTesting(false).accessibilityHidden(true)
-                        }
-                    }
             }
             HStack(spacing: 12) {
                 Button { info.toggle() } label: {
