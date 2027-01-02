@@ -1,5 +1,36 @@
 import Foundation
 
+/// Copy-on-write pages keep a live SwiftUI snapshot from forcing a copy of
+/// every historical row on each append. No page retains a previous snapshot.
+public struct ReadingPages<Element>: RandomAccessCollection {
+    private var pages: [[Element]] = []
+    public private(set) var endIndex = 0
+    public var startIndex: Int { 0 }
+    private static var capacity: Int { 128 }
+
+    public subscript(index: Int) -> Element {
+        pages[index / Self.capacity][index % Self.capacity]
+    }
+
+    fileprivate mutating func append(_ element: Element) {
+        if endIndex % Self.capacity == 0 { pages.append([]) }
+        pages[pages.count - 1].append(element)
+        endIndex += 1
+    }
+
+    fileprivate mutating func truncate(to count: Int) {
+        guard count < endIndex else { return }
+        let remainder = count % Self.capacity
+        let keep = count / Self.capacity + (remainder == 0 ? 0 : 1)
+        pages.removeLast(pages.count - keep)
+        if remainder != 0 {
+            let extra = pages[keep - 1].count - remainder
+            pages[keep - 1].removeLast(extra)
+        }
+        endIndex = count
+    }
+}
+
 /// A presentation of *already authorized* events, not a validator, journal or
 /// transcript parser. Only a host with an explicit fact should supply evidence.
 /// Keep this value in memory for the lifetime of the visible projection only.
@@ -78,24 +109,145 @@ public struct ReadingTranscript {
         }
     }
 
-    public let entries: [Entry]
-    public let rows, execution, attention: [Row]
-    private let offsets: [Int: Int]
-    private let links: [Int: Int]
+    public struct Chapter: Identifiable {
+        // Section identities must not collide with integer scroll destinations.
+        public struct ID: Hashable { fileprivate let owner: Int? }
+        public let owner: Int?
+        public var id: ID { ID(owner: owner) }
+        public let records: Range<Int> // indices in activities, not inferred operations
+    }
+
+    public struct Selection: RandomAccessCollection {
+        fileprivate let rows: ReadingPages<Row>
+        fileprivate let offsets: ReadingPages<Int>
+        public var startIndex: Int { 0 }
+        public var endIndex: Int { offsets.count }
+        public subscript(index: Int) -> Row { rows[offsets[index]] }
+    }
+
+    private struct Position {
+        let id, row, turn: Int
+    }
+    private struct Boundary {
+        let event, row, activity, issue, chapter: Int
+        var link: Int?
+    }
+    private var positions = ReadingPages<Position>()
+    private var boundaries = ReadingPages<Boundary>()
+    private var activityOffsets = ReadingPages<Int>()
+    private var issueOffsets = ReadingPages<Int>()
+    public private(set) var displayed = ReadingPages<Row>()
+    public private(set) var chapters = ReadingPages<Chapter>()
+    public private(set) var revision = UUID()
+    // Only a pure append preserves the bytes of every existing event.
+    public private(set) var contentIdentity = UUID()
+    public var eventCount: Int { positions.count }
+    public var lastPosition: Int? { positions.last?.id }
+    public var activities: Selection { Selection(rows: displayed, offsets: activityOffsets) }
+    public var issues: Selection { Selection(rows: displayed, offsets: issueOffsets) }
+
+    // Compatibility snapshots. The reader uses the indexed collections above;
+    // never flatten the projection in body, a progress callback or a key press.
+    public var entries: [Entry] { positions.map(original) }
+    public var rows: [Row] { Array(displayed) }
+    public var execution: [Row] { Array(activities) }
+    public var attention: [Row] { Array(issues) }
+
+    private func original(_ slot: Position) -> Entry {
+        let row = displayed[slot.row]
+        if let result = row.result, result.id == slot.id { return result }
+        return row.entry
+    }
+
+    private func lowerBound(_ id: Int) -> Int {
+        var low = 0, high = positions.count
+        while low < high {
+            let mid = low + (high - low) / 2
+            if positions[mid].id < id { low = mid + 1 } else { high = mid }
+        }
+        return low
+    }
+
+    func eventOffset(_ id: Int) -> Int? {
+        let index = lowerBound(id)
+        return index < positions.count && positions[index].id == id ? index : nil
+    }
+
+    private static func ordered(_ entries: [Entry], after previous: Int) -> Bool {
+        var last = previous
+        for entry in entries {
+            guard entry.id > last else { return false }
+            last = entry.id
+        }
+        return true
+    }
 
     /// Positions are positive, strictly increasing, not necessarily contiguous.
-    /// Reject ambiguous identities rather than handing duplicate IDs to SwiftUI.
     public init(_ entries: [Entry]) {
-        var previous = 0
-        var reservations: [Int: Tool] = [:]
-        var pairs: [Int: Entry] = [:]
+        if Self.ordered(entries, after: 0) { appendTurns(entries) }
+    }
+
+    /// Apply only a newly authorized suffix of the SAME projection. A reset,
+    /// withdrawal or change of grant requires discarding this value, not a delta.
+    /// A nil result rejects the entire update, including a malformed late page.
+    public func updating(_ entries: [Entry], replacingFrom position: Int? = nil) -> Self? {
+        if let position, position <= 0 || (entries.first?.id ?? position) < position { return nil }
+        let cut = position.map(lowerBound) ?? eventCount
+        guard Self.ordered(entries, after: cut == 0 ? 0 : positions[cut - 1].id) else { return nil }
+        if cut == eventCount && entries.isEmpty { return self }
+        var next = self
+        next.revision = UUID()
+        if cut < eventCount { next.contentIdentity = UUID() }
+        // Plain replies cannot change earlier pairings, links or chapters,
+        // even at the end of a very large tool-heavy turn.
+        if cut == eventCount, let turn = positions.last?.turn,
+           entries.allSatisfy({ $0.role == .answer || $0.role == .proposal }) {
+            for entry in entries {
+                next.positions.append(Position(id: entry.id, row: next.displayed.count, turn: turn))
+                next.displayed.append(Row(entry: entry, result: nil, status: nil))
+            }
+            return next
+        }
+        // A late result, contradiction or changed owner can alter pairing and
+        // links anywhere in its turn. Never reuse a partially invalidated turn.
+        let atBoundary = cut == eventCount || original(positions[cut]).role == .owner
+        let startsTurn = entries.isEmpty || entries.first?.role == .owner
+        let split: Int
+        if cut == 0 { split = 0 }
+        else if atBoundary && startsTurn { split = cut == eventCount ? boundaries.count : positions[cut].turn }
+        else { split = positions[cut - 1].turn }
+        var suffix: [Entry] = []
+        if split < boundaries.count {
+            let start = boundaries[split]
+            suffix = positions[start.event..<cut].map(original)
+            next.positions.truncate(to: start.event)
+            next.displayed.truncate(to: start.row)
+            next.activityOffsets.truncate(to: start.activity)
+            next.issueOffsets.truncate(to: start.issue)
+            next.chapters.truncate(to: start.chapter)
+            next.boundaries.truncate(to: split)
+        }
+        if suffix.isEmpty { next.appendTurns(entries) }
+        else { suffix.append(contentsOf: entries); next.appendTurns(suffix) }
+        return next
+    }
+
+    private mutating func appendTurns(_ entries: [Entry]) {
+        var start = 0
+        for index in entries.indices where index > start && entries[index].role == .owner {
+            appendTurn(entries[start..<index])
+            start = index
+        }
+        if start < entries.count { appendTurn(entries[start...]) }
+    }
+
+    private mutating func appendTurn(_ entries: ArraySlice<Entry>) {
+        let owner = entries.first?.role == .owner ? entries.first?.id : nil
+        var start = Boundary(event: eventCount, row: displayed.count, activity: activityOffsets.count,
+                             issue: issueOffsets.count, chapter: chapters.count)
+        var reservations: [Int: Tool] = [:], pairs: [Int: Entry] = [:]
         var disputed: Set<Int> = []
-        var ordered = true
-        for entry in entries {
-            guard entry.id > previous else { ordered = false; break }
-            previous = entry.id
-            if entry.role == .owner { reservations.removeAll(keepingCapacity: true) }
-            guard entry.role == .tool, !entry.provisional else { continue }
+        for entry in entries where entry.role == .tool && !entry.provisional {
             switch entry.evidence {
             case let .reserved(tool, _)?: reservations[entry.id] = tool
             case let .result(call, tool, outcome, _)?:
@@ -109,47 +261,84 @@ public struct ReadingTranscript {
             }
         }
         for call in disputed { pairs.removeValue(forKey: call) }
-        let hiddenHalves = Set(pairs.values.map(\.id))
-        var rows: [Row] = [], offsets: [Int: Int] = [:]
-        var owners: [Int: Int] = [:], first: [Int: Int] = [:], issue: [Int: Int] = [:]
-        var owner: Int?
-        let visible = ordered ? entries : []
-        self.entries = visible
-        for entry in visible where !hiddenHalves.contains(entry.id) {
+        var aliases: [Int: Int] = [:]
+        var firstTool: Int?, firstIssue: Int?
+        for entry in entries {
+            let index = displayed.count
+            let alias = aliases[entry.id]
+            positions.append(Position(id: entry.id, row: alias ?? index, turn: boundaries.count))
+            if alias != nil { continue }
             let result = pairs[entry.id]
+            if let result { aliases[result.id] = index }
             let row = Row(entry: entry, result: result, status: Self.status(entry, result))
-            offsets[entry.id] = rows.count
-            if let result { offsets[result.id] = rows.count }
-            rows.append(row)
-            if entry.role == .owner { owner = entry.id }
-            if let owner {
-                owners[entry.id] = owner
-                if entry.role == .tool {
-                    if first[owner] == nil { first[owner] = entry.id }
-                    if row.status?.needsAttention == true, issue[owner] == nil { issue[owner] = entry.id }
-                }
+            displayed.append(row)
+            if row.isActivity { activityOffsets.append(index) }
+            if row.status?.needsAttention == true { issueOffsets.append(index) }
+            if entry.role == .tool {
+                if firstTool == nil { firstTool = index }
+                if firstIssue == nil && row.status?.needsAttention == true { firstIssue = index }
             }
         }
-        self.rows = rows
-        self.offsets = offsets
-        execution = rows.filter(\.isActivity)
-        attention = rows.filter { $0.status?.needsAttention == true }
-        links = owners.mapValues { issue[$0] ?? first[$0] ?? $0 }
+        if owner != nil { start.link = firstIssue ?? firstTool ?? start.row }
+        if start.activity < activityOffsets.count {
+            chapters.append(Chapter(owner: owner, records: start.activity..<activityOffsets.count))
+        }
+        boundaries.append(start)
     }
 
-    public func row(at position: Int) -> Row? { offsets[position].map { rows[$0] } }
+    public func entry(at position: Int) -> Entry? { eventOffset(position).map { original(positions[$0]) } }
+    public func row(at position: Int) -> Row? { eventOffset(position).map { displayed[positions[$0].row] } }
+
+    // Index the layout window by the canonical displayed row. Event numbers
+    // can have gaps and the result of a tool call shares its reservation.
+    public func displayIndex(of position: Int) -> Int? {
+        eventOffset(position).map { positions[$0].row }
+    }
+
+    private func firstIndex(atLeast value: Int, in count: Int, key: (Int) -> Int) -> Int {
+        var low = 0, high = count
+        while low < high {
+            let middle = low + (high - low) / 2
+            if key(middle) < value { low = middle + 1 } else { high = middle }
+        }
+        return low
+    }
+
+    public func activityIndex(of position: Int) -> Int? {
+        guard let index = displayIndex(of: position), displayed[index].isActivity else { return nil }
+        return firstIndex(atLeast: index, in: activityOffsets.count) { activityOffsets[$0] }
+    }
+
+    public func chapters(overlapping range: Range<Int>) -> Slice<ReadingPages<Chapter>> {
+        let begin = firstIndex(atLeast: range.lowerBound + 1, in: chapters.count) { chapters[$0].records.upperBound }
+        let end = firstIndex(atLeast: range.upperBound, in: chapters.count) { chapters[$0].records.lowerBound }
+        return chapters[begin..<max(begin, end)]
+    }
 
     public func receipt(for position: Int) -> Row? {
-        guard let row = row(at: position) else { return nil }
+        guard let offset = eventOffset(position) else { return nil }
+        let slot = positions[offset], row = displayed[slot.row]
         if row.isActivity { return row }
-        guard let id = links[row.id], let linked = self.row(at: id), linked.isActivity else { return nil }
-        return linked
+        guard let index = boundaries[slot.turn].link, displayed[index].isActivity else { return nil }
+        return displayed[index]
     }
 
     public func step(from position: Int?, by amount: Int) -> Int? {
-        guard !rows.isEmpty else { return nil }
-        let index = position.flatMap { offsets[$0] } ?? 0
-        return rows[index + min(rows.count - 1 - index, max(-index, amount))].id
+        guard !displayed.isEmpty else { return nil }
+        let index = position.flatMap(eventOffset).map { positions[$0].row } ?? 0
+        return displayed[index + min(displayed.count - 1 - index, max(-index, amount))].id
+    }
+
+    fileprivate func issue(after position: Int?) -> Row? {
+        let list = issues
+        guard let position, !list.isEmpty else { return list.last }
+        var low = 0, high = list.count
+        while low < high {
+            let mid = low + (high - low) / 2
+            if list[mid].id < position { low = mid + 1 } else { high = mid }
+        }
+        guard low < list.count, list[low].id == position else { return list.last }
+        return list[(low + 1) % list.count]
     }
 
     private static func supports(_ outcome: Outcome, for tool: Tool) -> Bool {
@@ -229,13 +418,13 @@ public struct ReadingLocation {
     public init(anchor: Int?, in feed: ReadingTranscript, followLatest: Bool? = nil) {
         if let anchor, anchor > 0 { navigate(to: anchor, in: feed) }
         else if let followLatest { following = followLatest }
-        else { reading = feed.rows.first?.id }
+        else { reading = feed.displayed.first?.id }
     }
 
     public mutating func pause(in feed: ReadingTranscript) {
         guard following else { return }
         following = false
-        reading = feed.rows.last?.id
+        reading = feed.displayed.last?.id
     }
 
     public mutating func jumpToLatest() {
@@ -251,7 +440,7 @@ public struct ReadingLocation {
         guard let feed = projection else { self = ReadingLocation(); return nil }
         let previous = target
         if let reading {
-            if reading > (feed.entries.last?.id ?? 0) { awaiting = reading }
+            if reading > (feed.lastPosition ?? 0) { awaiting = reading }
             self.reading = feed.row(at: reading)?.id
         }
         restore(in: feed)
@@ -270,7 +459,7 @@ public struct ReadingLocation {
     // A saved position can belong to a later replay page, including the
     // result half of a reservation. Never pin the temporary first page over it.
     @discardableResult public mutating func restore(in feed: ReadingTranscript) -> Bool {
-        guard let awaiting, let last = feed.entries.last, last.id >= awaiting else { return false }
+        guard let awaiting, let last = feed.lastPosition, last >= awaiting else { return false }
         self.awaiting = nil
         reading = feed.row(at: awaiting)?.id
         return reading != nil
@@ -281,12 +470,12 @@ public struct ReadingLocation {
         following = false
         reading = feed.row(at: position)?.id
         // A gap already passed (e.g. a withdrawn event) must not block scrolling.
-        awaiting = position > (feed.entries.last?.id ?? 0) ? position : nil
+        awaiting = position > (feed.lastPosition ?? 0) ? position : nil
     }
 
     public mutating func openExecution(in feed: ReadingTranscript) {
         if let execution, feed.row(at: execution)?.isActivity == true { return }
-        execution = feed.attention.last?.id ?? feed.execution.last?.id
+        execution = feed.issues.last?.id ?? feed.activities.last?.id
     }
 
     // Stack-local frames use reading order IDs. A gap, a clipped edge or
@@ -331,10 +520,8 @@ public struct ReadingLocation {
     }
 
     public mutating func nextIssue(in feed: ReadingTranscript, resolve: (ReadingTranscript.Entry) -> String?) {
-        let issues = feed.attention
-        guard !issues.isEmpty else { return }
-        let next = issues.firstIndex { $0.id == receiptVisit?.position }.map { ($0 + 1) % issues.count }
-        showReceipt(for: issues[next ?? issues.count - 1].id, in: feed, resolve: resolve)
+        guard let next = feed.issue(after: receiptVisit?.position) else { return }
+        showReceipt(for: next.id, in: feed, resolve: resolve)
     }
 
     public mutating func inspect(_ position: Int, in feed: ReadingTranscript,
@@ -356,7 +543,7 @@ public struct ReadingLocation {
 
     public mutating func step(by amount: Int, in feed: ReadingTranscript,
                               resolve: (ReadingTranscript.Entry) -> String?) -> ReadingTranscript.Entry? {
-        let start = target ?? (following ? feed.rows.last?.id : nil)
+        let start = target ?? (following ? feed.displayed.last?.id : nil)
         guard let id = feed.step(from: start, by: amount), let row = feed.row(at: id),
               row.isCurrent(using: resolve) else { return nil }
         navigate(to: id, in: feed)
@@ -365,6 +552,26 @@ public struct ReadingLocation {
 
     public mutating func resume() { inspectionVisit = nil }
     public mutating func changeMode(_ mode: Mode) { if mode == .chat { resume() } }
+}
+
+/// Limit native layout identities, not retained history. Keep a runway on
+/// both sides of the cursor; move the window only near an edge or on a jump.
+public struct ReadingWindow {
+    public private(set) var start = 0
+    public init() {}
+
+    public func range(around index: Int, count: Int) -> Range<Int> {
+        let capacity = 144
+        guard count > capacity else { return 0..<count }
+        let cursor = min(count - 1, max(index, 0))
+        var lower = min(start, count - capacity)
+        if cursor < lower + 32 || cursor >= lower + capacity - 32 {
+            lower = min(max(0, cursor - capacity / 2), count - capacity)
+        }
+        return lower..<(lower + capacity)
+    }
+
+    public mutating func remember(_ range: Range<Int>) { start = range.lowerBound }
 }
 
 /// A manual collapse applies to this visit, not the next click on the same

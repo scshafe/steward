@@ -18,15 +18,32 @@ private struct RowBounds: PreferenceKey {
 // Locate this stack's native clip view without installing an event monitor or
 // retaining a reader, its sources or its actions in an AppKit coordinator.
 private struct StackProbe: NSViewRepresentable {
-    final class Handle { weak var view: NSView? }
+    final class Handle {
+        weak var view: NSView?
+        var shift: (id: Int, offset: CGFloat)?
+        var change: UInt64 = 0
+    }
     final class Marker: NSView { override var isFlipped: Bool { true } }
     let handle: Handle
     func makeNSView(context: Context) -> NSView { Marker(frame: .zero) }
     func updateNSView(_ view: NSView, context: Context) { handle.view = view }
 }
 
+private struct ReadingLayout: Equatable {
+    let start: Int
+    let destination: ReadingLocation.Destination?
+    let viewport: CGSize
+    let dragging: Bool
+    let row: CGRect?
+}
+
 private struct LiveReadingInput: ViewModifier {
-    let moved: (Int) -> Void
+    let destination: ReadingLocation.Destination?
+    let start: Int
+    let viewport: CGSize
+    let dragging: Bool
+    let recover: (ReadingLocation.Destination) -> Void
+    let moved: (Int) -> Bool
     @State private var handle = StackProbe.Handle()
 
     private func exposedClip(_ clip: CGRect, headings: [CGRect]) -> CGRect {
@@ -42,20 +59,84 @@ private struct LiveReadingInput: ViewModifier {
         return visible
     }
 
+    private func layout(_ frames: [Int: CGRect]) -> ReadingLayout {
+        let row: CGRect?
+        if case let .row(id)? = destination { row = frames[id] } else { row = nil }
+        return ReadingLayout(start: start, destination: destination, viewport: viewport, dragging: dragging, row: row)
+    }
+
+    // Recover only a completely clipped bookmark after reflow. Don't snap a
+    // partially exposed tall row back to its start, or pin a layout as input.
+    private func reflow(_ old: ReadingLayout, _ new: ReadingLayout, headings: [CGRect]) {
+        guard let destination, new.destination == destination,
+              !new.dragging, let view = handle.view, view.window != nil,
+              let scroll = view.enclosingScrollView else { return }
+        let clip = scroll.contentView
+        handle.change &+= 1
+        // During a live window shift the leading row may be very tall, or
+        // partially under a pinned heading. Restore the exact exposed portion
+        // once the lazy stack has materialized that row in its new layout.
+        if let shift = handle.shift, destination == .row(shift.id) {
+            guard let row = new.row else {
+                if old.start != new.start { recover(destination) }
+                return
+            }
+            handle.shift = nil
+            // SwiftUI finishes its own scrollTo adjustment after onChange.
+            // Apply only the residual, unless new input or layout superseded it.
+            let marker = handle, change = marker.change
+            DispatchQueue.main.async { [weak marker, weak view] in
+                guard let marker, marker.change == change, let view, marker.view === view,
+                      view.window != nil, let scroll = view.enclosingScrollView else { return }
+                let clip = scroll.contentView
+                let delta = row.minY - view.convert(clip.bounds, from: clip).minY - shift.offset
+                if abs(delta) > 0.5 {
+                    clip.scroll(to: CGPoint(x: clip.bounds.minX, y: clip.bounds.minY + delta))
+                    scroll.reflectScrolledClipView(clip)
+                }
+            }
+            return
+        }
+        handle.shift = nil
+        if old.start != new.start { recover(destination); return }
+        guard old.destination == destination else { return }
+        let resized = old.dragging || old.viewport != new.viewport
+        if case .tail = destination {
+            if resized { recover(destination) }
+            return
+        }
+        let visible = exposedClip(view.convert(clip.bounds, from: clip), headings: headings)
+        guard visible.width > 0, visible.height > 0 else { return }
+        if let row = new.row, row.intersects(visible) { return }
+        // A disclosure can push the bookmark entirely out of the lazy stack.
+        // Test its old frame against the *current* clip: scrolling the clip
+        // away from that frame must not pull the reader back.
+        if !resized {
+            guard let before = old.row, before.intersects(visible),
+                  new.row?.minY != before.minY else { return }
+        }
+        recover(destination)
+    }
+
     func body(content: Content) -> some View {
         content.backgroundPreferenceValue(RowBounds.self) { anchors in
             GeometryReader { space in
                 let frames = anchors.rows.mapValues { space[$0] }
                 let headings = anchors.headings.map { space[$0] }.sorted { $0.minY < $1.minY }
                 StackProbe(handle: handle).allowsHitTesting(false).accessibilityHidden(true)
+                    .onChange(of: layout(frames)) { old, new in reflow(old, new, headings: headings) }
                     .onReceive(NotificationCenter.default.publisher(for: NSScrollView.didLiveScrollNotification)) { note in
                         // Layout and scrollTo can move the clip, but aren't live
                         // input. Ignore the other pane and nested code scrollers.
                         guard let view = handle.view, view.window != nil,
                               let scroll = note.object as? NSScrollView, view.enclosingScrollView === scroll else { return }
+                        handle.change &+= 1
                         let clip = scroll.contentView
                         let visible = exposedClip(view.convert(clip.bounds, from: clip), headings: headings)
-                        if let id = ReadingLocation.leadingRow(frames, visible: visible) { moved(id) }
+                        if let id = ReadingLocation.leadingRow(frames, visible: visible), let frame = frames[id] {
+                            let offset = frame.minY - view.convert(clip.bounds, from: clip).minY
+                            if moved(id) { handle.shift = (id, offset) }
+                        }
                     }
             }
         }
@@ -71,8 +152,11 @@ extension View {
         anchorPreference(key: RowBounds.self, value: .bounds) { RowBounds(headings: [$0]) }
     }
 
-    func onReadingScroll(_ moved: @escaping (Int) -> Void) -> some View {
-        modifier(LiveReadingInput(moved: moved))
+    func onReadingScroll(keeping destination: ReadingLocation.Destination?, start: Int, viewport: CGSize, dragging: Bool,
+                          recover: @escaping (ReadingLocation.Destination) -> Void,
+                          moved: @escaping (Int) -> Bool) -> some View {
+        modifier(LiveReadingInput(destination: destination, start: start, viewport: viewport, dragging: dragging,
+                                  recover: recover, moved: moved))
     }
 }
 
@@ -200,6 +284,8 @@ struct TranscriptRow<Attachment: View>: View {
     let link: Int?
     let jump: () -> Void
     let attachment: Attachment
+    let markdown: ReadingBlockCache
+    let generation: [UUID]
     @State private var raw = false
     @Environment(\.colorSchemeContrast) private var contrast
 
@@ -306,7 +392,7 @@ struct TranscriptRow<Attachment: View>: View {
             Text(verbatim: entry.source).textSelection(.enabled).lineSpacing(4)
                 .font(entry.role == .notice ? .callout : .system(size: style.size))
         } else {
-            let blocks = entry.blocks ?? Block.parse(entry.source)
+            let blocks = markdown.blocks(for: entry, generation: generation)
             MarkdownBody(blocks: blocks, size: style.size) { index in
                 guard let current = resolve(entry) else { return nil }
                 let authorized = Block.parse(current)

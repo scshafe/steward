@@ -34,7 +34,9 @@ public struct Event: Identifiable, Equatable {
     public let kind: Kind
     public let title: String
     public let source: String
-    public let blocks: [Block]
+    // Literal Terminal, receipts, off-screen rows and provisional output need
+    // no Markdown allocation. The visible reader owns its bounded block cache.
+    public var blocks: [Block] { Block.parse(source) }
     public let hasMap: Bool
 
     init(_ id: Int, _ time: String, _ kind: Kind, _ source: String, title: String = "", map: Bool = false) {
@@ -44,7 +46,6 @@ public struct Event: Identifiable, Equatable {
         self.source = source
         self.title = title
         self.hasMap = map
-        blocks = Block.parse(source)
     }
 }
 
@@ -56,6 +57,8 @@ public struct Conversation: Identifiable {
     public let symbol: String
     public let title: String
     private var samples: [Event]
+    private var projection: ReadingTranscript?
+    public private(set) var mapID: Int?
     private let facts: [Int: ReadingTranscript.Evidence]
     private let interim: Set<Event.ID>
     public private(set) var readingIdentity = UUID()
@@ -110,16 +113,48 @@ public struct Conversation: Identifiable {
         self.facts = facts
         self.interim = interim
         localAnchor = anchor
+        mapID = events.first(where: \.hasMap)?.id
+        projection = ReadingTranscript(events.map { readingEntry(for: $0) })
     }
 
     init(exercise: DevelopmentExercise) {
         self.init("development", .project, "hammer", "Development lab", [])
         self.exercise = exercise
+        refreshLab()
+    }
+
+    // A lab replay may replace provisional text at the same position or
+    // withdraw history. Only reuse an unchanged, still-visible prefix.
+    private mutating func refreshLab(previous: SessionReplica.Presentation? = nil) {
+        guard let exercise, !exercise.hidden else { projection = nil; mapID = nil; return }
+        let values = exercise.view.events
+        if let previous, let old = projection, old.eventCount == previous.events.count,
+           previous.events.first?.access?.origin == values.first?.access?.origin {
+            var cut = 0
+            while cut < min(previous.events.count, values.count) {
+                let prior = previous.events[cut], current = values[cut]
+                guard prior == current, prior.source.utf8.elementsEqual(current.source.utf8),
+                      previous.provisional.contains(prior.id) == exercise.provisional.contains(current.id) else { break }
+                cut += 1
+            }
+            if cut == values.count && cut == old.eventCount { return }
+            let start = cut < previous.events.count ? previous.events[cut].id : nil
+            let tail = values.dropFirst(cut).map { readingEntry(for: $0) }
+            if let changed = old.updating(tail, replacingFrom: start) {
+                projection = changed
+                mapID = values.first(where: \.hasMap)?.id
+                return
+            }
+        }
+        mapID = values.first(where: \.hasMap)?.id
+        projection = ReadingTranscript(values.map { readingEntry(for: $0) })
     }
 
     public mutating func simulate(_ action: DevelopmentExercise.Action) {
         let wasVisible = exercise?.hidden == false
+        let previous = wasVisible ? exercise?.view : nil
         exercise?.apply(action)
+        if exercise != nil { refreshLab(previous: previous) }
         if exercise?.hidden == true {
             if wasVisible { readingIdentity = UUID() }
             raw.removeAll()
@@ -162,7 +197,7 @@ public struct Conversation: Identifiable {
 
     public var readingTranscript: ReadingTranscript? {
         guard exercise?.hidden != true else { return nil }
-        return ReadingTranscript(events.map { readingEntry(for: $0) })
+        return projection
     }
 
     private func readingEntry(for event: Event) -> ReadingTranscript.Entry {
@@ -176,14 +211,21 @@ public struct Conversation: Identifiable {
         return ReadingTranscript.Entry(event.id, role, event.source, evidence: facts[event.id],
             time: event.time, title: event.title, speaker: label(for: event),
             provisional: exercise?.provisional.contains(event.id) ?? interim.contains(event.id),
-            blocks: event.blocks, lab: exercise != nil)
+            lab: exercise != nil)
+    }
+
+    private func event(at id: Int) -> Event? {
+        guard let index = readingTranscript?.eventOffset(id) else { return nil }
+        let values = events
+        guard values.indices.contains(index), values[index].id == id else { return nil }
+        return values[index]
     }
 
     // Resolve the original event (including its disclosure and revision), not
     // a replacement that happens to have the same position or visible text.
     public func readingEvent(_ entry: ReadingTranscript.Entry, from snapshot: Conversation) -> Event? {
         guard id == snapshot.id, readingIdentity == snapshot.readingIdentity,
-              let event = snapshot.events.first(where: { $0.id == entry.id }),
+              let event = snapshot.event(at: entry.id),
               snapshot.readingEntry(for: event) == entry, readingEntry(for: event) == entry,
               let text = source(for: event), text.utf8.elementsEqual(entry.source.utf8) else { return nil }
         return event
@@ -194,7 +236,7 @@ public struct Conversation: Identifiable {
     }
 
     public mutating func reveal(_ event: Event) {
-        guard event.kind == .tool, events.contains(event) else { return }
+        guard event.kind == .tool, self.event(at: event.id) == event else { return }
         expanded.insert(event.id)
         anchor = event.id
     }
@@ -206,13 +248,19 @@ public struct Conversation: Identifiable {
     // Re-read the live projection on invocation, including delayed menus and
     // code-block copy buttons. A captured string is not disclosure authority.
     public func source(for event: Event) -> String? {
-        if let exercise { return exercise.visibleSource(for: event) }
-        return samples.contains(event) ? event.source : nil
+        if let exercise {
+            guard let index = readingTranscript?.eventOffset(event.id) else { return nil }
+            return exercise.visibleSource(for: event, offset: index)
+        }
+        guard let current = self.event(at: event.id), current == event,
+              current.source.utf8.elementsEqual(event.source.utf8) else { return nil }
+        return current.source
     }
 
     public func code(for event: Event, block index: Int) -> String? {
-        guard source(for: event) != nil, event.blocks.indices.contains(index),
-              case let .code(_, text) = event.blocks[index] else { return nil }
+        guard let current = source(for: event) else { return nil }
+        let blocks = Block.parse(current)
+        guard blocks.indices.contains(index), case let .code(_, text) = blocks[index] else { return nil }
         return text
     }
 
@@ -236,14 +284,19 @@ public struct Conversation: Identifiable {
     public mutating func postDemo(at time: String) {
         guard canPost else { return }
         if exercise != nil {
+            let previous = exercise?.view
             exercise?.submit()
+            refreshLab(previous: previous)
             preview = false
             return
         }
         let next = (samples.last?.id ?? 0) + 1
-        samples.append(Event(next, time, .owner, draft))
-        samples.append(Event(next + 1, time, .tool, "In memory only · no network or command execution.", title: "Rendered local demo"))
-        samples.append(Event(next + 2, time, .answer, "Your note is in this **demo** until you quit. Nothing was sent."))
+        let additions = [Event(next, time, .owner, draft),
+                         Event(next + 1, time, .tool, "In memory only · no network or command execution.", title: "Rendered local demo"),
+                         Event(next + 2, time, .answer, "Your note is in this **demo** until you quit. Nothing was sent.")]
+        guard let updated = projection?.updating(additions.map { readingEntry(for: $0) }) else { return }
+        samples.append(contentsOf: additions)
+        projection = updated
         draft = ""
         preview = false
         anchor = next

@@ -117,6 +117,96 @@ final class DesktopEvidenceTests: XCTestCase {
         XCTAssertNil(client.sendIntent)
     }
 
+    func testIncrementalReaderRevisesOnlyTheUnsettledSuffix() throws {
+        let client = try open()
+        let first = [owner, row(2, "answer", "Chart")]
+        try read(client, first, head: 2, status: "idle", completed: 1)
+        let prefix = try XCTUnwrap(client.reading)
+        let access = client.readingAccess
+        let next = row(3, "owner", "Check", ["turn": 3, "outcome": "admitted"])
+        let call = row(4, "tool", "Inspect", ["turn": 3, "call": 4, "tool": "read", "outcome": "reserved"])
+        try read(client, [next, call], head: 4, completed: 1)
+        let pending = try XCTUnwrap(client.reading)
+        XCTAssertEqual(pending.contentIdentity, prefix.contentIdentity)
+        XCTAssertNotEqual(pending.revision, prefix.revision)
+        XCTAssertFalse(client.isCurrent(access))
+        XCTAssertEqual(pending.row(at: 4)?.status?.tone, .pending)
+        try read(client, [], head: 4, status: "held", completed: 1)
+        XCTAssertEqual(client.reading?.issues.map(\.id), [3, 4])
+        let result = row(5, "tool", "Found", ["turn": 3, "call": 4, "tool": "read", "outcome": "recorded"])
+        let ending = [result, row(6, "answer", "Ready")]
+        try read(client, ending, head: 6, completed: 1)
+        XCTAssertEqual(client.reading?.row(at: 5)?.id, 4)
+        XCTAssertEqual(client.reading?.issues.count, 0)
+        let last = row(7, "owner", "Next", ["turn": 7, "outcome": "admitted"])
+        let stop = row(8, "notice", DesktopLedger.emptyStop, ["turn": 7, "outcome": "noReply"])
+        try read(client, [last, stop], head: 8, completed: 3)
+        XCTAssertNil(client.reading?.row(at: 8))
+        XCTAssertEqual(client.reading?.row(at: 3)?.entry.evidence, .turn(.completed))
+        try read(client, [], head: 8, status: "idle", completed: 7)
+        let actual = try XCTUnwrap(client.reading)
+        let fresh = try open()
+        try read(fresh, first + [next, call] + ending + [last, stop], head: 8, status: "idle", completed: 7)
+        let expected = try XCTUnwrap(fresh.reading)
+        XCTAssertEqual(actual.entries, expected.entries)
+        XCTAssertEqual(actual.displayed.map(\.status), expected.displayed.map(\.status))
+        XCTAssertEqual(actual.chapters.map(\.records), expected.chapters.map(\.records))
+        XCTAssertEqual(actual.displayed.map { actual.receipt(for: $0.id)?.id },
+                       expected.displayed.map { expected.receipt(for: $0.id)?.id })
+        XCTAssertEqual(pending.row(at: 4)?.status?.tone, .pending)
+        XCTAssertEqual(prefix.eventCount, 2)
+        try read(client, [], head: 8, status: "idle", completed: 7, epoch: 2)
+        XCTAssertNotEqual(client.reading?.contentIdentity, actual.contentIdentity)
+    }
+
+    func testLongConnectedConversationRetainsDraftAndAnchorWithoutPublishingPartialHistory() throws {
+        let client = try DesktopSession(stream: stream, checkpoint: nil) { self.saved = $0 }
+        try client.edit("Unsent chart note")
+        for size in ReadingWorkload.sizes {
+            let clock = ContinuousClock()
+            var elapsed = Duration.zero
+            for start in stride(from: 0, to: size, by: 96) {
+                let end = min(size, start + 96)
+                let page = ReadingWorkload.entries(start..<end).map { entry -> Object in
+                    let kind: String
+                    switch entry.role {
+                    case .owner: kind = "owner"
+                    case .tool: kind = "tool"
+                    case .notice: kind = "notice"
+                    default: kind = "answer"
+                    }
+                    return row(entry.id, kind, entry.source)
+                }
+                let began = clock.now
+                try read(client, page, head: size, status: "idle", completed: nil)
+                elapsed += began.duration(to: clock.now)
+                if end < size { XCTAssertNil(client.reading) }
+            }
+            let feed = try XCTUnwrap(client.reading)
+            XCTAssertEqual(feed.eventCount, size)
+            XCTAssertEqual(feed.displayed.last?.id, size)
+            try client.pin(size - 1)
+            let access = client.readingAccess
+            let append = row(size + 1, "owner", "New sector")
+            let began = clock.now
+            try read(client, [append], head: size + 1, completed: nil)
+            let duration = began.duration(to: clock.now)
+            XCTAssertEqual(client.reading?.contentIdentity, feed.contentIdentity)
+            XCTAssertEqual(client.reading?.displayed.last?.id, size + 1)
+            XCTAssertFalse(client.isCurrent(access))
+            XCTAssertEqual(client.draft, "Unsent chart note")
+            XCTAssertEqual(client.timelineAnchor, size - 1)
+            client.disconnect()
+            XCTAssertNil(client.reading)
+            XCTAssertEqual(client.draft, "Unsent chart note")
+            #if READING_BENCHMARK
+            print("session n=\(size) pages=\(elapsed) append=\(duration)")
+            #else
+            _ = (elapsed, duration)
+            #endif
+        }
+    }
+
     func testAdmissionBeforeOwnerKeepsBothDraftsAndPinsTheReceiptUntilVerified() throws {
         for typed in [false, true] {
             let host = DesktopSession.Preview(simulatedReceipts: typed)

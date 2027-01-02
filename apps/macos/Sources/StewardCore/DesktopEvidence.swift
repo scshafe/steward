@@ -91,6 +91,10 @@ struct DesktopLedger {
     private var previousTurn = 0
     private var results: [Int: Int] = [:]
 
+    // Only the open turn can acquire a new result, ending or held marker.
+    // Capture this before consuming a page, which can start another turn.
+    var openTurn: Int? { turn > 0 && endings[turn] == nil ? turn : nil }
+
     // A terminal watermark says the manager has a proof. Do not label the
     // turn until we also know its extent and have accounted for every call.
     private mutating func settle(through: Int) throws {

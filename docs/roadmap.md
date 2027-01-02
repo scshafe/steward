@@ -50,6 +50,10 @@ provider invocation and narrowly scoped external writes. No step grants the next
 
 ## M4 · Projects and native workspace
 
+Before expanding navigation, [measure long conversations](mac-performance.md)
+in Chat, Terminal and Split. Verify that browsing history, following receipts
+and switching modes preserve the draft and reading position.
+
 Multiple projects, agent sessions, windows and tabs over scoped subscriptions,
 command palette, search, reviewed attachments, native notifications, optional
 menu bar, summon shortcut and launch at login. Keep each project's memory,

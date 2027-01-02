@@ -359,7 +359,7 @@ struct DevelopmentWindow: View {
         let follow = Binding(get: { session.anchor == nil }, set: { latest in
             guard token == connection.generation, session === connection.session, session.isCurrent(access) else { return }
             if latest { connection.pin(0, from: token) }
-            else if session.anchor == nil, let last = session.reading?.rows.last {
+            else if session.anchor == nil, let last = session.reading?.displayed.last {
                 connection.pin(last.id, from: token)
             }
         })

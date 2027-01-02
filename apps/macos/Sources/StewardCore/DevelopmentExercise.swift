@@ -85,10 +85,12 @@ public struct DevelopmentExercise {
     public var confirmedRuns: Int { view.receipts.filter { $0.status == .accepted || $0.status == .settled }.count }
     public var recoverable: UUID? { view.recoverable.first }
 
-    func visibleSource(for event: Event) -> String? {
+    func visibleSource(for event: Event, offset: Int? = nil) -> String? {
         guard !stopped, !hidden, event.access?.origin == origin,
-              let current = view.events.first(where: { $0.id == event.id }),
-              current == event, current.source.utf8.elementsEqual(event.source.utf8) else { return nil }
+              let index = offset ?? view.events.firstIndex(where: { $0.id == event.id }),
+              view.events.indices.contains(index) else { return nil }
+        let current = view.events[index]
+        guard current == event, current.source.utf8.elementsEqual(event.source.utf8) else { return nil }
         return current.source
     }
     public var historyWithheld: Bool {
