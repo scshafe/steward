@@ -289,6 +289,65 @@ public struct ReadingTranscript {
     public func entry(at position: Int) -> Entry? { eventOffset(position).map { original(positions[$0]) } }
     public func row(at position: Int) -> Row? { eventOffset(position).map { displayed[positions[$0].row] } }
 
+    /// A sheet can outlive a page, a receipt correction or the connection.
+    /// Carry only coordinates back to the reader and check both halves again.
+    public struct Match: Equatable, Identifiable {
+        public let id: Int
+        fileprivate let revision: UUID
+        // Opening the same result twice is two separate navigation gestures.
+        private let visit = UUID()
+
+        fileprivate init(_ position: Int, revision: UUID) {
+            id = position
+            self.revision = revision
+        }
+
+        public func resolve(in feed: ReadingTranscript, using source: (Entry) -> String?) -> Row? {
+            guard feed.revision == revision, let row = feed.row(at: id), row.id == id,
+                  row.isCurrent(using: source) else { return nil }
+            return row
+        }
+    }
+
+    public func match(at position: Int) -> Match? {
+        guard let row = row(at: position), !row.entry.provisional, row.result?.provisional != true else { return nil }
+        return Match(row.id, revision: revision)
+    }
+
+    public enum ActivityFilter: String, CaseIterable {
+        case all = "All", edits = "File operations", checks = "Checks", attention = "Attention"
+
+        fileprivate func includes(_ row: Row) -> Bool {
+            switch self {
+            case .all: return true
+            case .attention: return row.status?.needsAttention == true
+            case .edits, .checks:
+                // A matching phrase in an answer or a legacy tool row is not evidence.
+                guard row.entry.role == .tool, case let .reserved(tool, _) = row.entry.evidence else { return false }
+                return self == .edits ? tool == .edit || tool == .write : tool == .check
+            }
+        }
+    }
+
+    /// Newest first. The cursor counts activity rows, not wire events or
+    /// matches. Bind the cursor to `revision`; a corrected page starts over.
+    public func reviewPage(_ filter: ActivityFilter, phrase: String = "", after: Int = 0, limit: Int = 20)
+        -> (matches: [Match], next: Int?) {
+        let source = filter == .attention ? issues : activities
+        guard after >= 0, after < source.count, limit > 0 else { return ([], nil) }
+        var cursor = after, matches: [Match] = []
+        while cursor < source.count && cursor - after < 96 && matches.count < min(limit, 20) {
+            let row = source[source.count - 1 - cursor]
+            cursor += 1
+            guard filter.includes(row), let match = match(at: row.id) else { continue }
+            if phrase.isEmpty || [row.status?.title, row.status?.detail, row.entry.source, row.result?.source]
+                .contains(where: { $0?.localizedCaseInsensitiveContains(phrase) == true }) {
+                matches.append(match)
+            }
+        }
+        return (matches, cursor < source.count ? cursor : nil)
+    }
+
     // Index the layout window by the canonical displayed row. Event numbers
     // can have gaps and the result of a tool call shares its reservation.
     public func displayIndex(of position: Int) -> Int? {
@@ -397,6 +456,7 @@ public struct ReadingLocation {
     public struct Visit: Equatable {
         public let position: Int
         fileprivate let number: UInt64
+        fileprivate var searchContent: UUID?
     }
 
     public private(set) var reading: Int?
@@ -452,7 +512,11 @@ public struct ReadingLocation {
         }
         execution = execution.flatMap(activity)
         if let id = receiptVisit?.position, activity(id) != id { receiptVisit = nil }
-        if let inspection, activity(inspection) != inspection { resume() }
+        if let visit = inspectionVisit {
+            if let content = visit.searchContent {
+                if content != feed.contentIdentity || feed.row(at: visit.position)?.id != visit.position { resume() }
+            } else if activity(visit.position) != visit.position { resume() }
+        }
         return target != previous || (following && inspection == nil) ? destination : nil
     }
 
@@ -525,10 +589,17 @@ public struct ReadingLocation {
     }
 
     public mutating func inspect(_ position: Int, in feed: ReadingTranscript,
-                                 resolve: (ReadingTranscript.Entry) -> String?) {
+                                resolve: (ReadingTranscript.Entry) -> String?) {
         guard let row = feed.row(at: position), row.isActivity, row.isCurrent(using: resolve) else { return }
         number &+= 1
         inspectionVisit = Visit(position: row.id, number: number)
+    }
+
+    public mutating func inspect(_ match: ReadingTranscript.Match, in feed: ReadingTranscript,
+                                 resolve: (ReadingTranscript.Entry) -> String?) {
+        guard let row = match.resolve(in: feed, using: resolve) else { return }
+        number &+= 1
+        inspectionVisit = Visit(position: row.id, number: number, searchContent: feed.contentIdentity)
     }
 
     // Only explicit input can produce an entry to pin. In particular a short
@@ -551,7 +622,9 @@ public struct ReadingLocation {
     }
 
     public mutating func resume() { inspectionVisit = nil }
-    public mutating func changeMode(_ mode: Mode) { if mode == .chat { resume() } }
+    public mutating func changeMode(_ mode: Mode) {
+        if mode == .chat && inspectionVisit?.searchContent == nil { resume() }
+    }
 }
 
 /// Limit native layout identities, not retained history. Keep a runway on

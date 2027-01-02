@@ -27,6 +27,33 @@ struct Reader: View {
                 LabBar(session: $session, exercise: exercise, identity: snapshot.readingIdentity)
                 Divider()
             }
+            if snapshot.origin == .project, let feed = snapshot.readingTranscript, !feed.activities.isEmpty {
+                DisclosureGroup("Recent activity · \(feed.issues.count) needing attention") {
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 8) {
+                            ForEach(feed.activities.suffix(12)) { row in
+                                let record = DevelopmentRecord(row)
+                                Button {
+                                    guard session.readingTranscript?.revision == feed.revision,
+                                          row.isCurrent(using: { session.readingEvent($0, from: snapshot)?.source }) else { return }
+                                    session.anchor = row.id
+                                } label: {
+                                    HStack(alignment: .firstTextBaseline) {
+                                        Text("#\(row.id)").monospacedDigit().foregroundStyle(Color.tide)
+                                        VStack(alignment: .leading) {
+                                            Text(verbatim: record.title).fontWeight(.medium)
+                                            Text(verbatim: record.detail).foregroundStyle(.secondary)
+                                        }
+                                        Spacer()
+                                        if row.entry.role == .tool { Text(verbatim: record.stage.rawValue) }
+                                        if let result = record.result { Text("Receipt #\(result)") }
+                                    }.frame(maxWidth: .infinity, alignment: .leading)
+                                }.buttonStyle(.plain)
+                            }
+                        }
+                    }.frame(maxHeight: 154)
+                }.font(.callout).padding(.horizontal, 16).padding(.vertical, 6)
+            }
             TranscriptSurface(identity: snapshot.readingIdentity, transcript: snapshot.readingTranscript,
                               mode: snapshot.mode, anchor: snapshot.anchor, sample: true, style: style,
                               resolve: { session.readingEvent($0, from: snapshot)?.source },
@@ -60,6 +87,43 @@ struct Reader: View {
             guard session.acceptsEditor(snapshot), let event = session.readingEvent(entry, from: snapshot),
                   session.startDraft(from: event, reply: reply) else { return }
             composing = true
+        }
+    }
+}
+
+struct ReferenceReader: View {
+    let source: Conversation
+    private let current: () -> Conversation?
+    @State private var anchor: Int?
+    @State private var mode: Mode
+    private static let store = UserDefaults(suiteName: "Steward.FictionalReference")
+
+    // Take the initial bookmark and mode once. This window has no writable
+    // session binding; every retained action still resolves a live source.
+    init(source: Conversation, current: @escaping () -> Conversation?) {
+        self.source = source; self.current = current
+        _anchor = State(initialValue: source.anchor)
+        _mode = State(initialValue: source.mode)
+    }
+
+    var body: some View {
+        if let store = Self.store {
+            TranscriptSurface(identity: source.readingIdentity, transcript: source.readingTranscript,
+                              mode: mode, anchor: anchor, sample: true,
+                              resolve: { current()?.readingEvent($0, from: source)?.source },
+                              pin: { entry in
+                if let live = current(), live.readingTranscript?.revision == source.readingTranscript?.revision,
+                   live.readingEvent(entry, from: source) != nil { anchor = entry.id }
+            }, attachment: { _, _ in EmptyView() }, composer: { EmptyView() })
+            .defaultAppStorage(store)
+            .focusedSceneValue(\.sessionTarget, .reference($mode))
+            .navigationTitle(source.title).navigationSubtitle("Fictional · read only")
+            .toolbar {
+                Picker("Reference mode", selection: $mode) {
+                    ForEach(Mode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }.pickerStyle(.segmented)
+            }
+            .onChange(of: source.readingTranscript == nil) { if source.readingTranscript == nil { anchor = nil } }
         }
     }
 }
@@ -164,7 +228,24 @@ private struct Composer: View {
                                      height: max(54, 3 * style.size * scale), focus: focus)
                     .accessibilityLabel("Fictional Markdown draft, Command Return to send demo")
             }
+            if let enclosure = editor.enclosure {
+                HStack {
+                    VStack(alignment: .leading) {
+                        Text(verbatim: enclosure.rawValue).fontWeight(.medium)
+                        Text(verbatim: enclosure.preview)
+                        Text("Fictional preview only · remove to send").foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("Remove") { session.stage(nil, from: editor) }
+                }.font(.callout)
+            }
             HStack(spacing: 12) {
+                Menu {
+                    ForEach(Conversation.Enclosure.allCases, id: \.self) { sample in
+                        Button(sample.rawValue) { session.stage(sample, from: editor) }
+                    }
+                } label: { Label("Preview a fictional attachment", systemImage: "paperclip") }
+                    .labelStyle(.iconOnly).fixedSize().help("Sample attachments · transmission unavailable")
                 Button { info.toggle() } label: {
                     Label(session.exercise == nil ? "Offline demo" : "Memory only", systemImage: "info.circle")
                 }
@@ -189,7 +270,8 @@ private struct Composer: View {
                 } label: {
                     HStack(spacing: 6) { Text("Send demo"); Text("⌘↩").opacity(0.85) }
                 }
-                .buttonStyle(.borderedProminent).keyboardShortcut(.return, modifiers: .command)
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(focus.wrappedValue && !session.preview ? KeyboardShortcut(.return, modifiers: .command) : nil)
                 .help("Add to the fictional conversation only").disabled(!session.canPost)
             }.font(.callout)
         }

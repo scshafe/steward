@@ -39,6 +39,7 @@ struct TranscriptSurface<Attachment: View, Composer: View>: View {
     let followLatest: Binding<Bool>?
     let style: ReadingStyle
     let shortcutRevision: [UUID]
+    let searchVisit: ReadingTranscript.Match?
     let resolve: (Entry) -> String?
     let pin: (Entry) -> Void
     let edit: ((Entry, Bool) -> Void)?
@@ -62,6 +63,7 @@ struct TranscriptSurface<Attachment: View, Composer: View>: View {
     init(identity: UUID, transcript: ReadingTranscript?, mode: Mode, anchor: Int?, sample: Bool,
          progress: String = "", followLatest: Binding<Bool>? = nil,
          style: ReadingStyle = ReadingStyle(), shortcutRevision: [UUID] = [],
+         searchVisit: ReadingTranscript.Match? = nil,
          resolve: @escaping (Entry) -> String?,
          pin: @escaping (Entry) -> Void, edit: ((Entry, Bool) -> Void)? = nil,
          @ViewBuilder attachment: @escaping (Entry, Mode) -> Attachment,
@@ -75,6 +77,7 @@ struct TranscriptSurface<Attachment: View, Composer: View>: View {
         self.followLatest = followLatest
         self.style = style
         self.shortcutRevision = shortcutRevision
+        self.searchVisit = searchVisit
         self.resolve = resolve
         self.pin = pin
         self.edit = edit
@@ -242,6 +245,12 @@ struct TranscriptSurface<Attachment: View, Composer: View>: View {
                 conversationWindow.remember(span)
             }
             .onChange(of: anchor) { alignWithHost(feed, proxy) }
+            // Use the focused pane's actual inspection / bookmark, never the
+            // sidebar selection of a different window.
+            .focusedSceneValue(\.sampleMovement) { amount in
+                guard sample, followLatest == nil, locationOwner == identity else { return }
+                step(amount, in: feed, proxy)
+            }
             .onChange(of: followLatest?.wrappedValue) { alignWithHost(feed, proxy) }
             .onChange(of: generation, initial: true) { _, value in markdown.synchronize(value) }
             .onChange(of: update) {
@@ -251,6 +260,12 @@ struct TranscriptSurface<Attachment: View, Composer: View>: View {
             .onChange(of: progress) {
                 // Streaming text cannot change pairing, visits or bookmarks.
                 if location.following && location.inspection == nil { scroll(.tail, proxy) }
+            }
+            .onChange(of: searchVisit) {
+                guard locationOwner == identity, let searchVisit else { return }
+                let previous = location.inspectionVisit
+                location.inspect(searchVisit, in: feed, resolve: resolve)
+                if location.inspectionVisit != previous { backGeneration &+= 1 }
             }
             .onChange(of: location.inspectionVisit) {
                 browsing = nil

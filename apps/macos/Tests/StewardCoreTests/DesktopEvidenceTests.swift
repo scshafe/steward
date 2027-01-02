@@ -98,6 +98,45 @@ final class DesktopEvidenceTests: XCTestCase {
         XCTAssertFalse(try viewer.editAsDraft(entry, from: viewer.readingAccess))
     }
 
+    func testFindDetourPreservesBookmarkDraftAndTailAndExpiresOnReconnect() throws {
+        let client = try DesktopSession(stream: stream, checkpoint: nil) { self.saved = $0 }
+        let rows = [owner, tool(2, 2, "read", "reserved"), tool(3, 2, "read", "recorded"),
+                    row(4, "answer", "Follow the lantern on the hill.")]
+        try read(client, rows, head: 4, status: "idle", completed: 1)
+        try client.edit("An independent draft")
+        try client.pin(1)
+        let before = saved
+        let access = client.readingAccess
+        let feed = try XCTUnwrap(client.reading)
+        let resolve: (ReadingTranscript.Entry) -> String? = { client.source(for: $0, from: access) }
+        let hit = try XCTUnwrap(client.findVisible("LANTERN").positions.first.flatMap { feed.match(at: $0) })
+        let receipt = try XCTUnwrap(feed.match(at: 3))
+        XCTAssertEqual(receipt.id, 2)
+        XCTAssertNil(receipt.resolve(in: feed) { $0.id == 3 ? nil : $0.source })
+        var place = ReadingLocation(anchor: client.timelineAnchor, in: feed)
+        place.inspect(hit, in: feed, resolve: resolve)
+        XCTAssertEqual(place.destination, .row(4))
+        place.changeMode(.chat)
+        XCTAssertEqual(place.inspection, 4)
+        XCTAssertNil(place.observe(2, origin: .user, in: feed, resolve: resolve))
+        place.resume()
+        XCTAssertEqual(place.destination, .row(1))
+        place.jumpToLatest()
+        place.inspect(receipt, in: feed, resolve: resolve)
+        XCTAssertEqual(place.destination, .row(2))
+        place.resume()
+        XCTAssertEqual(place.destination, .tail)
+        XCTAssertEqual(client.draft, "An independent draft")
+        XCTAssertEqual(saved, before)
+        client.disconnect()
+        XCTAssertNil(hit.resolve(in: feed, using: resolve))
+        try read(client, rows, head: 4, status: "idle", completed: 1)
+        let refreshed = try XCTUnwrap(client.reading)
+        place.inspect(hit, in: refreshed) { client.source(for: $0, from: client.readingAccess) }
+        XCTAssertEqual(place.destination, .tail, "Even identical bytes cannot revive a previous visit")
+        XCTAssertEqual(client.timelineAnchor, 1)
+    }
+
     func testControllerLossWithoutNewRowsWithdrawsStaleInspection() throws {
         let client = try open()
         try read(client, [owner, tool(2, 2, "edit", "reserved")], head: 2)
@@ -370,6 +409,8 @@ final class DesktopEvidenceTests: XCTestCase {
         try read(client, [owner, stop], head: 2, status: "held")
         XCTAssertEqual(client.timeline.map(\.seq), [1])
         XCTAssertEqual(client.reading?.entries.map(\.role), [.owner])
+        XCTAssertNil(client.reading?.match(at: 2))
+        XCTAssertFalse(client.findVisible(DesktopLedger.emptyStop).positions.contains(2))
         XCTAssertEqual(client.activity(for: client.rows[0])?.title, "Turn unresolved")
         client.disconnect()
         try read(client, [owner, stop], head: 2)
@@ -379,6 +420,7 @@ final class DesktopEvidenceTests: XCTestCase {
         XCTAssertEqual(client.reading?.rows.map(\.entry.role), [.owner, .notice])
         XCTAssertEqual(client.reading?.row(at: 1)?.entry.evidence, .turn(.emptyStop))
         XCTAssertEqual(client.reading?.row(at: 2)?.entry.source, DesktopLedger.emptyStop)
+        XCTAssertTrue(client.findVisible(DesktopLedger.emptyStop).positions.contains(2))
         XCTAssertEqual(client.timeline.map(\.kind), [.owner, .notice])
         XCTAssertEqual(client.activity(for: client.rows[0])?.title, "Stopped without a text reply")
         client.disconnect()

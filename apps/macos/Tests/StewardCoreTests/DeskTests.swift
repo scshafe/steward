@@ -27,6 +27,243 @@ final class DeskTests: XCTestCase {
         }
     }
 
+    func testScopedSearchResolvesResultAliasAndRejectsAnOldReader() throws {
+        var desk = Desk()
+        desk.sessions[0].anchor = 3
+        desk.sessions[0].draft = "Unsent walk note"
+        let receipts = try XCTUnwrap(desk.sessions.firstIndex { $0.id == "receipts" })
+        desk.sessions[receipts].draft = "Unsent check note"
+        var scan = Desk.Scan(query: "expected 0 stops", scope: ["receipts"])
+        let match = try XCTUnwrap(scan.page(in: desk).first)
+        XCTAssertEqual(match.position, 6)
+        XCTAssertEqual(desk.resolve(match)?.result?.id, 7)
+        XCTAssertTrue(desk.visit(match))
+        XCTAssertEqual(desk.sessions[desk.selected].anchor, 6)
+        desk.goBack()
+        XCTAssertEqual(desk.selected, 0)
+        XCTAssertEqual(desk.sessions[0].anchor, 3)
+        XCTAssertEqual(desk.sessions[receipts].anchor, 6)
+        XCTAssertEqual(desk.sessions[receipts].draft, "Unsent check note")
+        XCTAssertEqual(desk.sessions[0].draft, "Unsent walk note")
+        XCTAssertNil(desk.resolve(match))
+        desk.togglePin(desk.sessions[0].id)
+        XCTAssertEqual(desk.indices(on: .pinned), [0])
+        XCTAssertTrue(desk.indices(on: .attention).contains { desk.sessions[$0].id == "receipts" })
+    }
+
+    func testFirstVisitRestoresTheVisibleBeginningAndWithdrawsEveryReference() throws {
+        var desk = Desk()
+        let lab = try XCTUnwrap(desk.sessions.firstIndex { $0.exercise != nil })
+        let walk = desk.sessions[0]
+        desk.select(lab)
+        let reference = desk.sessions[0]
+        let first = try XCTUnwrap(reference.readingTranscript?.displayed.first?.entry)
+        XCTAssertNotNil(reference.readingEvent(first, from: reference))
+        let start = try XCTUnwrap(desk.sessions[lab].readingTranscript?.displayed.first?.id)
+        var scan = Desk.Scan(query: "Development rehearsal", scope: [desk.sessions[lab].id])
+        let result = try XCTUnwrap(scan.page(in: desk).first)
+        XCTAssertNotEqual(result.position, start)
+        XCTAssertTrue(desk.visit(result))
+        desk.goBack()
+        XCTAssertEqual(desk.sessions[lab].anchor, start)
+        desk.leaveWorkspace()
+        desk.openWorkspace(preferred: .chat)
+        XCTAssertNil(desk.sessions[0].readingEvent(first, from: reference))
+        XCTAssertEqual(desk.sessions[0].draft, walk.draft)
+    }
+
+    func testBackCannotReopenReplacedOrWithdrawnLabHistory() throws {
+        for withdraw in [false, true] {
+            var desk = Desk()
+            let lab = try XCTUnwrap(desk.sessions.firstIndex { $0.exercise != nil })
+            desk.select(lab)
+            desk.sessions[lab].draft = "Test the fictional sail"
+            desk.sessions[lab].postDemo(at: "09:01")
+            desk.sessions[lab].simulate(.tick)
+            let tool = try XCTUnwrap(desk.sessions[lab].activity.last)
+            desk.sessions[lab].anchor = tool.id
+            var scan = Desk.Scan(query: "expected 0 stops", scope: ["receipts"])
+            let result = try XCTUnwrap(scan.page(in: desk).first)
+            XCTAssertTrue(desk.visit(result))
+            XCTAssertTrue(desk.canReturn)
+            desk.sessions[lab].simulate(withdraw ? .toggleHistory : .tick)
+            XCTAssertFalse(desk.canReturn)
+            desk.goBack()
+            XCTAssertEqual(desk.sessions[desk.selected].id, "receipts")
+            XCTAssertEqual(desk.sessions[desk.selected].anchor, 6)
+        }
+    }
+
+    func testSearchBoundsWorkOnMissesAndDoesNotRepeatScopes() throws {
+        var desk = Desk()
+        let events = (1...200).map { Event($0, "09:00", .owner, $0 == 193 ? "Quarry" : "Cove") }
+        desk.sessions = [Conversation("guide", .personal, "map", "Guide", events)]
+        var scan = Desk.Scan(query: " Quarry ", scope: ["guide", "guide"])
+        XCTAssertTrue(scan.page(in: desk).isEmpty)
+        XCTAssertFalse(scan.finished)
+        XCTAssertTrue(scan.page(in: desk).isEmpty)
+        XCTAssertFalse(scan.finished)
+        XCTAssertEqual(scan.page(in: desk).map(\.position), [193])
+        XCTAssertTrue(scan.finished)
+        var common = Desk.Scan(query: "Cove", scope: ["guide"])
+        XCTAssertEqual(common.page(in: desk, limit: 200).count, 20)
+        XCTAssertEqual(common.page(in: desk, limit: 1).first?.position, 21)
+        desk.sessions[0].draft = "Cove"
+        desk.sessions[0].postDemo(at: "09:10")
+        XCTAssertTrue(common.page(in: desk).isEmpty)
+        XCTAssertTrue(common.finished)
+    }
+
+    func testStaffSourcesArePublishedGroupBoundAndByteExact() throws {
+        var desk = Desk()
+        let chart = Conversation("playback", .project, "map", "Chart", [
+            Event(1, "10:00", .owner, "Partial"), Event(2, "10:01", .owner, "Cafe\u{301} marker")
+        ], interim: [1])
+        let home = Conversation("brief", .personal, "book", "Guide", [Event(1, "09:00", .owner, "Walk by the bay")])
+        desk.sessions = [home, chart]
+        desk.openStaff()
+        let stamp = try XCTUnwrap(desk.revision)
+        for message in desk.staff.messages {
+            XCTAssertTrue(desk.locate(message.link))
+            let current = desk.sessions[desk.selected]
+            let event = try XCTUnwrap(current.events.first { $0.id == message.link.position })
+            XCTAssertEqual(current.group, message.link.project)
+            XCTAssertEqual(event.kind, .owner)
+            XCTAssertTrue(message.text.utf8.elementsEqual(event.source.utf8))
+        }
+        let origin = try XCTUnwrap(desk.staff.messages.first { $0.link.session == chart.id }?.link)
+        XCTAssertEqual(origin.position, 2)
+        XCTAssertFalse(desk.organize(at: stamp) { book in
+            try book.plan("Wrong project", from: .init(home.group, chart.id, 2))
+        })
+        desk.sessions[1] = Conversation("playback", .project, "map", "Chart", [
+            Event(1, "10:00", .owner, "Partial"), Event(2, "10:01", .owner, "Café marker")
+        ])
+        XCTAssertFalse(desk.locate(origin))
+        XCTAssertFalse(desk.organize(at: stamp) { try $0.moveClock(to: 1) })
+        XCTAssertEqual(desk.revision, stamp)
+        XCTAssertEqual(desk.staff.today, 0)
+    }
+
+    func testLinkedTasksNeedTheRightReaderAndKeepOriginalOwnerBytes() throws {
+        var desk = Desk()
+        desk.openStaff()
+        let index = try XCTUnwrap(desk.sessions.firstIndex { $0.id == "playback" })
+        desk.select(index)
+        let text = "Compare Cafe\u{301} markers"
+        desk.sessions[index].draft = text
+        desk.sessions[index].postDemo(at: "12:30")
+        let link = try XCTUnwrap(desk.currentLink)
+        let old = desk.sessions[index].readingIdentity
+        desk.select(0); desk.select(index)
+        XCTAssertFalse(desk.planLinked("Review", source: link, reader: old, at: desk.revision))
+        let reader = desk.sessions[index].readingIdentity
+        XCTAssertTrue(desk.planLinked("Review", source: link, reader: reader, at: desk.revision))
+        let stored = try XCTUnwrap(desk.staff.messages.last)
+        XCTAssertTrue(stored.text.utf8.elementsEqual(text.utf8))
+        XCTAssertEqual(stored.link, link)
+        XCTAssertTrue(desk.staff.missions.isEmpty, "Linking a task is not a delegation")
+        let bad = StaffBook.Link(link.project, link.session, link.position + 1)
+        XCTAssertFalse(desk.organize(at: desk.revision) { try $0.chat(text, at: bad) })
+    }
+
+    func testDeskOwnsFictionalDelegationThroughRecoveryAndBackToSource() throws {
+        for accept in [false, true] {
+            var desk = Desk()
+            desk.sessions[0].anchor = 3
+            desk.sessions[0].draft = "Walk notes"
+            desk.openStaff()
+            let source = try XCTUnwrap(desk.staff.messages.first { $0.link.session == "playback" })
+            let task = try XCTUnwrap(desk.staff.goals.first { $0.link == source.link })
+            XCTAssertFalse(desk.locate(.init("Personal", source.link.session, source.link.position)))
+            XCTAssertTrue(desk.locate(source.link))
+            let target = desk.selected
+            XCTAssertEqual(desk.sessions[target].group, source.link.project)
+            let event = try XCTUnwrap(desk.sessions[target].events.first { $0.id == source.link.position })
+            XCTAssertEqual(event.kind, .owner)
+            XCTAssertTrue(event.source.utf8.elementsEqual(source.text.utf8))
+            XCTAssertEqual(desk.sessions[target].anchor, event.id)
+            desk.sessions[target].draft = "Do not send this"
+            desk.goBack()
+            XCTAssertEqual(desk.selected, 0)
+            XCTAssertEqual(desk.sessions[0].anchor, 3)
+            XCTAssertTrue(desk.organize(at: desk.revision) { _ = try $0.delegateFixture(task.id) })
+            let id = try XCTUnwrap(desk.staff.missions.first?.id)
+            XCTAssertTrue(desk.organize(at: desk.revision) { try $0.advance(id); $0.compactContext() })
+            let old = try XCTUnwrap(desk.revision)
+            desk.disconnectStaff(at: old)
+            XCTAssertTrue(desk.staff.messages.isEmpty)
+            desk.sessions[0].draft = "A fictional chat during the review"
+            desk.sessions[0].postDemo(at: "11:17")
+            for _ in 0..<3 {
+                let stamp = try XCTUnwrap(desk.detachedRevision)
+                XCTAssertTrue(desk.advanceDetachedFixture(at: stamp))
+                XCTAssertFalse(desk.advanceDetachedFixture(at: stamp))
+            }
+            XCTAssertTrue(desk.reconnectStaff())
+            XCTAssertGreaterThan(desk.missedCount, 0)
+            XCTAssertFalse(desk.reconnectStaff())
+            XCTAssertFalse(desk.organize(at: old) { try $0.advance(id) })
+            let review = try XCTUnwrap(desk.staff.inbox.first)
+            XCTAssertTrue(desk.organize(at: desk.revision) { try $0.decide(review, accept: accept) })
+            XCTAssertFalse(desk.organize(at: desk.revision) { try $0.decide(review, accept: !accept) })
+            XCTAssertEqual(desk.organize(at: desk.revision) { _ = try $0.reserve(review.id) }, accept)
+            if accept {
+                let op = try XCTUnwrap(desk.staff.missions.first?.operation)
+                XCTAssertTrue(desk.organize(at: desk.revision) { try $0.applyFixture(op) })
+                let stamp = try XCTUnwrap(desk.revision)
+                XCTAssertTrue(desk.restartFictionalStaff(at: stamp))
+                XCTAssertEqual(desk.staff.missions.first?.receipt, desk.staff.applied[op])
+                XCTAssertFalse(desk.organize(at: desk.revision) { try $0.applyFixture(op) })
+            } else { XCTAssertTrue(desk.staff.applied.isEmpty) }
+            let back = desk.sessions[0].anchor
+            XCTAssertTrue(desk.locate(task.link))
+            XCTAssertEqual(desk.sessions[target].draft, "Do not send this")
+            desk.goBack()
+            XCTAssertEqual(desk.sessions[desk.selected].anchor, back)
+        }
+    }
+
+    func testPagedSearchDoesNotMixReadersOrProvisionalRevisions() throws {
+        var desk = Desk()
+        let i = try XCTUnwrap(desk.sessions.firstIndex { $0.exercise != nil })
+        desk.select(i)
+        desk.sessions[i].draft = "Fictional sail check"
+        desk.sessions[i].postDemo(at: "09:01")
+        desk.sessions[i].simulate(.tick)
+        var scan = Desk.Scan(query: "Checking sample", scope: [desk.sessions[i].id, "receipts"])
+        let hit = try XCTUnwrap(scan.page(in: desk, limit: 1).first)
+        XCTAssertTrue(desk.resolve(hit)?.entry.provisional == true)
+        desk.sessions[i].simulate(.tick)
+        XCTAssertNil(desk.resolve(hit))
+        XCTAssertFalse(desk.visit(hit))
+        XCTAssertTrue(scan.page(in: desk).isEmpty)
+        var changed = Desk.Scan(query: "Sample checks", scope: [desk.sessions[i].id])
+        let next = try XCTUnwrap(changed.page(in: desk).first)
+        desk.sessions[i].simulate(.toggleHistory)
+        XCTAssertNil(desk.resolve(next))
+        XCTAssertFalse(desk.visit(next))
+    }
+
+    func testStagingCannotSendOrReviveOldDraftAfterHandoff() {
+        var session = Desk().sessions[0]
+        let count = session.events.count
+        session.draft = "Check the label"
+        let old = session
+        session.stage(.map, from: old)
+        session.postDemo(at: "10:10")
+        XCTAssertEqual(session.events.count, count)
+        session.stage(nil, from: old)
+        XCTAssertNotNil(session.enclosure)
+        let staged = session
+        session.stage(nil, from: staged)
+        let handingOff = session
+        session.postDemo(at: "10:11")
+        session.updateDraft("Late", from: handingOff)
+        XCTAssertTrue(session.draft.isEmpty)
+        XCTAssertEqual(session.events.count, count + 3)
+    }
+
     func testExecutionFeedIsASubsetOfTheSameOrderedEvents() {
         let desk = Desk()
         XCTAssertEqual(Set(desk.sessions.map(\.id)).count, desk.sessions.count)

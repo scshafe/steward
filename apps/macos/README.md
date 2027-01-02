@@ -4,8 +4,11 @@
 It opens in the single-conversation window. Send an invented message with
 **Send** or ⌘Return, type a second draft, then click **Disconnect**.
 The window should reconnect read-only, recover one sample answer and retain
-the draft. Switch with ⌘1/2/3. **Development lab** opens the older rehearsal;
-returning starts a fresh preview. Neither preview uses SSH, Keychain or Pi.
+the draft. Switch with ⌘1/2/3. **Development lab** opens the fictional
+workspace; **Back to development** returns to the same reader. Neither
+preview uses SSH, Keychain or Pi. See the [workspace exercises and update
+checklist](../../docs/workspace-acceptance.md) for search, read-only windows,
+delegation and the separate process recovery drill.
 The [connected build contract](../../docs/desktop-wire.md) is separate.
 Read the [design proposal](DESIGN.md) and [session ownership plan](../../docs/mac-sessions.md).
 This is not a client for the terminal pilot, an SSH window or a live Pi session.
