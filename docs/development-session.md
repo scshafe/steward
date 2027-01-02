@@ -13,6 +13,8 @@ missed result exactly once and continues in that conversation. Deliberately
 fail a candidate and recover using the previous client. Compare history,
 current Pi leaf, Git worktree, tool outcomes, draft and operation receipts.
 A provider or tool action is never part of a launch, health check or reconnect.
+Use the [workspace and replacement checklist](workspace-acceptance.md) to
+separate what the offline exercises prove from the live exit test.
 
 ## What exists now
 

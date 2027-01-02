@@ -60,6 +60,10 @@ menu bar, summon shortcut and launch at login. Keep each project's memory,
 worker and policy isolated. A genuine interactive terminal is a separate
 permission and transport decision, not a feature of Markdown transcripts.
 
+The [workspace exercises](workspace-acceptance.md) distinguish the single
+connected reader from the multi-project sample desk and give the separate
+client replacement procedure.
+
 ## M5 · Personal orchestration
 
 Connect durable objectives, compaction and recall, source-linked facts and
@@ -69,6 +73,10 @@ reviewers, role-specific resources, reserved chat capacity, explicit permissions
 and a decision bound to exact evidence. Test a complete fictional delegation
 through restart and decline before considering a real project. Add connectors
 only by separate review, from read-only discovery to narrowly approved actions.
+
+Try the **Chief of staff** inspector in the fictional workspace. Its
+[durable delegation drill](workspace-acceptance.md#durable-fictional-delegation)
+uses the same model in fresh processes, independent of the app's lifetime.
 
 ## M6 · iOS
 

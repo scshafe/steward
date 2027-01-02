@@ -1,5 +1,166 @@
 import Foundation
 
+/// A patch is evidence supplied separately from conversation prose. Both
+/// sides are inert text; there is deliberately no file or shell operation.
+public struct ReviewedChange: Codable, Equatable {
+    public let path, before, after: String
+    public init?(path: String, before: String, after: String) {
+        guard !path.isEmpty, path.utf8.count <= 240,
+              path.split(separator: "/", omittingEmptySubsequences: false).allSatisfy({ part in
+                  !part.isEmpty && part != "." && part != ".." && part.allSatisfy { $0.isLetter || $0.isNumber || "._-".contains($0) }
+              }), before.utf8.count <= 16_384, after.utf8.count <= 16_384,
+              !before.utf8.elementsEqual(after.utf8) else { return nil }
+        self.path = path; self.before = before; self.after = after
+    }
+    private enum CodingKeys: String, CodingKey { case path, before, after }
+    public init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        guard let patch = try ReviewedChange(path: fields.decode(String.self, forKey: .path),
+            before: fields.decode(String.self, forKey: .before), after: fields.decode(String.self, forKey: .after)) else {
+            throw DecodingError.dataCorruptedError(forKey: .path, in: fields, debugDescription: "Invalid reviewed change")
+        }
+        self = patch
+    }
+    public static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.path.utf8.elementsEqual(rhs.path.utf8) && lhs.before.utf8.elementsEqual(rhs.before.utf8) &&
+            lhs.after.utf8.elementsEqual(rhs.after.utf8)
+    }
+    public var diff: String {
+        let removed = before.components(separatedBy: "\n").map { "− " + $0 }
+        let added = after.components(separatedBy: "\n").map { "+ " + $0 }
+        return (removed + added).joined(separator: "\n")
+    }
+}
+
+public struct DevelopmentRecord: Identifiable {
+    public enum Stage: String {
+        case proposed, reserved, attempted, completed, declined, unresolved, failed, unverified, recorded
+        case unchanged = "no change"
+    }
+    public let id: Int
+    public let stage: Stage
+    public let title, detail: String
+    public let result: Int?
+
+    public init(_ row: ReadingTranscript.Row) {
+        id = row.id
+        if row.entry.provisional || row.result?.provisional == true {
+            result = nil; title = "Provisional"; detail = "Awaiting final evidence"; stage = .unverified; return
+        }
+        result = row.result?.id
+        title = row.status?.title ?? (row.entry.role == .proposal ? "Suggestion" : "No receipt")
+        detail = row.status?.detail ?? "No verified execution outcome"
+        if row.entry.role == .proposal { stage = .proposed; return }
+        if case let .result(_, _, outcome, _)? = row.result?.evidence {
+            switch outcome {
+            case .refused: stage = .declined
+            case .unchanged: stage = .unchanged
+            case .testsFailed, .syntaxFailed: stage = .failed
+            case .runnerSucceeded, .recorded: stage = .recorded
+            case .changed, .testsPassed, .syntaxPassed: stage = .completed
+            }
+        } else if case let .reserved(_, waiting)? = row.entry.evidence, row.entry.role == .tool {
+            stage = waiting == .unresolved ? .unresolved : .reserved
+        } else if case let .turn(turn)? = row.entry.evidence, row.entry.role == .owner {
+            // A finished conversation alone cannot establish a tool result.
+            switch turn {
+            case .unresolved, .interrupted: stage = .unresolved
+            case .running: stage = .attempted
+            default: stage = .recorded
+            }
+        } else { stage = .unverified }
+    }
+}
+
+extension DesktopSession {
+    /// Return coordinates only. Callers must bind hits to their connection
+    /// generation and resolve live rows again before acting on any result.
+    public func findVisible(_ text: String, after: Int = 0, limit: Int = 96) -> (positions: [Int], next: Int?) {
+        let phrase = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard visible, let feed = reading, let last = feed.lastPosition, after >= 0, after < last,
+              !phrase.isEmpty, limit > 0 else { return ([], nil) }
+        let access = readingAccess
+        var cursor = after, positions: [Int] = []
+        // The cursor counts event coordinates, including holes. Only the
+        // disclosed projection knows which coordinates can be searched.
+        while cursor < last && cursor - after < 96 && positions.count < limit {
+            cursor += 1
+            guard let row = feed.row(at: cursor) else { continue }
+            let direct = row.entry.source.localizedCaseInsensitiveContains(phrase) ||
+                row.status?.title.localizedCaseInsensitiveContains(phrase) == true ||
+                row.status?.detail.localizedCaseInsensitiveContains(phrase) == true
+            // A folded result contributes its coordinate only when the
+            // reservation didn't already match, even on an earlier page.
+            let hit = cursor == row.id ? direct :
+                !direct && row.result?.source.localizedCaseInsensitiveContains(phrase) == true
+            if hit, row.isCurrent(using: { source(for: $0, from: access) }) { positions.append(row.id) }
+        }
+        return (positions, cursor < last ? cursor : nil)
+    }
+}
+
+/// Offline client-version drill. No enrollment or durable secrets. The only
+/// authority to persist is the current generation; old saves fail closed.
+public final class DevelopmentHandoff {
+    public struct Client {
+        public let build: Int, wire: Int, checkpoint: Int
+        public init(build: Int, wire: Int = 1, checkpoint: Int = 1) {
+            self.build = build; self.wire = wire; self.checkpoint = checkpoint
+        }
+    }
+    public enum Failure: Error { case incompatible, stale, missing }
+    private let host = DesktopSession.Preview(simulatedReceipts: true)
+    private var checkpoint: Data?
+    private var generation = UUID()
+    private var current: DesktopSession?
+    public private(set) var build: Int?
+    public private(set) var submissions = 0
+    public init() {}
+
+    @discardableResult public func open(_ candidate: Client) throws -> DesktopSession {
+        guard candidate.build > 0, candidate.wire == 1, candidate.checkpoint == 1 else { throw Failure.incompatible }
+        // An older compatible client reads the newest bookmark, not an old backup.
+        let prior = generation, saved = checkpoint, next = UUID()
+        generation = next
+        do {
+            let session = try DesktopSession(stream: host.stream, checkpoint: checkpoint) { [weak self] bytes in
+                guard let self, generation == next else { throw Failure.stale }
+                checkpoint = bytes
+            }
+            current?.disconnect(); host.disconnect()
+            current = session; build = candidate.build
+            return session
+        } catch { generation = prior; checkpoint = saved; throw error }
+    }
+
+    public func close() {
+        generation = UUID(); current?.disconnect(); current = nil; build = nil; host.disconnect()
+    }
+
+    public func exchange(_ action: DesktopSession.Action, dropReply: Bool = false) throws {
+        guard let current else { throw Failure.missing }
+        let query = try current.begin(action)
+        if action == .submit { submissions += 1 }
+        do {
+            let result = try host.exchange(query)
+            if dropReply { current.disconnect(); host.disconnect() }
+            else { try current.receive(result) }
+        } catch {
+            // The saved unknown admission remains authoritative until a read.
+            current.disconnect(); host.disconnect(); throw error
+        }
+    }
+
+    // Preview advances on reads. An independent read-only clock drives it
+    // while the composing client is absent, never by repeating a submission.
+    public func advanceWhileClosed() throws {
+        guard current == nil else { throw Failure.stale }
+        let observer = try DesktopSession(stream: host.stream, checkpoint: nil, readOnly: true) { _ in }
+        defer { observer.disconnect(); host.disconnect() }
+        for _ in 0..<20 { try observer.receive(host.exchange(observer.begin(.read))) }
+    }
+}
+
 // User-visible, memory-only rehearsal of a development session. The host
 // outlives a replaced reader, NOT the app. No shell or SDK is reachable.
 public struct DevelopmentExercise {

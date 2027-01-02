@@ -21,6 +21,9 @@ device enrollment or access to an existing Pi session comes with the build.
 The [desktop SDK drill](docs/desktop-wire.md#isolated-multi-turn-sdk-check)
 exercises the actual Pi adapter, a separate file-tool process, automatic
 compaction, restart and an interrupted completion on a disposable Git project.
+The [workspace and recovery walkthrough](docs/workspace-acceptance.md) covers
+search, a fictional personal objective, a reviewed chart change and a
+standalone process-replacement test.
 
 **Separate local terminal prototype.** One conversation persists across restarts. By
 default a deterministic responder acknowledges messages and links memory IDs.

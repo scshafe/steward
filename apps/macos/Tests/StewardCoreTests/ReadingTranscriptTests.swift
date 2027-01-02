@@ -7,6 +7,35 @@ final class ReadingTranscriptTests: XCTestCase {
 
     private func resolve(_ entry: Feed.Entry) -> String? { entry.source }
 
+    func testActivityReviewRequiresTypedOperationsAndPagesPastUnrelatedEvents() throws {
+        var events: [Feed.Entry] = [
+            .init(1, .owner, "Check the marker"),
+            .init(2, .tool, "Edit", evidence: .reserved(.edit, .pending)),
+            .init(3, .tool, "No action", evidence: .result(call: 2, tool: .edit, outcome: .refused, detail: "Outside scope")),
+            .init(4, .answer, "All tests passed and the file was changed."),
+            .init(5, .tool, "Isolated tests passed"),
+            .init(6, .tool, "Verify", evidence: .reserved(.check, .pending)),
+            .init(7, .tool, "Done", evidence: .result(call: 6, tool: .check, outcome: .testsFailed, detail: "Marker failed")),
+            .init(8, .tool, "Write", evidence: .reserved(.write, .unresolved)),
+            .init(9, .tool, "Checking", evidence: .reserved(.check, .pending), provisional: true)
+        ]
+        events += (10...108).map { Feed.Entry($0, .notice, "Example") }
+        let feed = Feed(events)
+        let first = feed.reviewPage(.checks)
+        XCTAssertTrue(first.matches.isEmpty)
+        let second = feed.reviewPage(.checks, after: try XCTUnwrap(first.next))
+        XCTAssertEqual(second.matches.map(\.id), [6])
+        XCTAssertNil(second.next)
+        let failed = try XCTUnwrap(second.matches.first)
+        XCTAssertEqual(failed.resolve(in: feed, using: resolve)?.status?.tone, .failure)
+        XCTAssertNil(failed.resolve(in: feed) { $0.id == 7 ? nil : $0.source })
+        XCTAssertEqual(feed.reviewPage(.attention).matches.map(\.id), [8, 6, 2])
+        XCTAssertEqual(feed.reviewPage(.edits, after: 96).matches.map(\.id), [8, 2])
+        XCTAssertEqual(feed.reviewPage(.edits, phrase: "SCOPE", after: 96).matches.map(\.id), [2])
+        XCTAssertEqual(feed.reviewPage(.all).matches.count, 20)
+        XCTAssertNil(feed.reviewPage(.all, after: .max).next)
+    }
+
     func testBothLayoutWindowsTraverseTheEntireProjectionIncludingALongTurn() throws {
         let entries = ReadingWorkload.entries(0..<10_000)
         let feed = Feed(entries)
@@ -323,6 +352,23 @@ final class ReadingTranscriptTests: XCTestCase {
         XCTAssertNil(place.inspection)
         XCTAssertEqual(place.target, 1)
         XCTAssertNil(sparse.receipt(for: 1), "No linking to a later owner’s operation")
+    }
+
+    func testSearchCanFollowAnAppendButCannotReopenAfterReplacement() throws {
+        let original = Feed([.init(1, .owner, "Plan the route"), .init(2, .answer, "The bridge"),
+                             .init(3, .answer, "Not final", provisional: true)])
+        XCTAssertNil(original.match(at: 3))
+        let match = try XCTUnwrap(original.match(at: 2))
+        var place = ReadingLocation(anchor: 1, in: original)
+        place.inspect(match, in: original, resolve: resolve)
+        let appended = try XCTUnwrap(original.updating([.init(4, .answer, "Continue")]))
+        XCTAssertNil(place.contentChanged(in: appended))
+        XCTAssertEqual(place.destination, .row(2))
+        let corrected = try XCTUnwrap(appended.updating([.init(2, .answer, "The ford")], replacingFrom: 2))
+        XCTAssertEqual(place.contentChanged(in: corrected), .row(1))
+        place.inspect(match, in: corrected, resolve: resolve)
+        XCTAssertNil(place.inspection)
+        XCTAssertEqual(place.destination, .row(1))
     }
 
     func testFoldingAnOrphanResultRetiresItsVisitsButNotTheBookmark() {

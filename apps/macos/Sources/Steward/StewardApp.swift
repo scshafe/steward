@@ -2,6 +2,49 @@ import AppKit
 import SwiftUI
 import StewardCore
 
+struct SampleReference: Hashable, Codable {
+    let session: String
+    var instance = UUID()
+}
+
+// Missing focus (a sheet, closed reader or inactive app) grants no commands.
+// In particular it must never be interpreted as the Development window.
+enum SessionTarget: FocusedValueKey {
+    typealias Value = SessionTarget
+    case development(Binding<Mode>)
+    case workspace(Binding<Desk>)
+    case reference(Binding<Mode>)
+
+    var hasEditor: Bool {
+        if case .reference = self { return false }
+        return true
+    }
+
+    func select(_ value: Mode) {
+        switch self {
+        case let .development(mode), let .reference(mode): mode.wrappedValue = value
+        case let .workspace(desk):
+            let selected = desk.wrappedValue.selected
+            desk.wrappedValue.sessions[selected].mode = value
+        }
+    }
+}
+
+private struct SampleMovement: FocusedValueKey {
+    typealias Value = (Int) -> Void
+}
+
+extension FocusedValues {
+    var sessionTarget: SessionTarget? {
+        get { self[SessionTarget.self] }
+        set { self[SessionTarget.self] = newValue }
+    }
+    var sampleMovement: ((Int) -> Void)? {
+        get { self[SampleMovement.self] }
+        set { self[SampleMovement.self] = newValue }
+    }
+}
+
 @main
 struct StewardApp: App {
     @State private var desk = Desk()
@@ -12,15 +55,17 @@ struct StewardApp: App {
 
     var body: some Scene {
         Window("Steward", id: "desk") {
-            Group {
+            DevelopmentHost { connection in
                 if demo {
                     Workspace(desk: $desk, searchRequest: searchRequest, composeRequest: composeRequest)
+                        .focusedSceneValue(\.sessionTarget, .workspace($desk))
                         .toolbar { Button("Back to development") { demo = false } }
                 } else {
-                    DevelopmentWindow(mode: $mode, composeRequest: composeRequest) {
+                    DevelopmentWindow(connection: connection, mode: $mode, searchRequest: searchRequest, composeRequest: composeRequest) {
                         desk.select(desk.sessions.count - 1)
                         demo = true
                     }
+                    .focusedSceneValue(\.sessionTarget, .development($mode))
                 }
             }
                 .frame(minWidth: 960, minHeight: 560)
@@ -35,32 +80,73 @@ struct StewardApp: App {
         .windowResizability(.contentMinSize)
         .commands {
             SidebarCommands()
-            CommandMenu("Session") {
-                Button("Chat") { select(.chat) }.keyboardShortcut("1")
-                Button("Terminal") { select(.terminal) }.keyboardShortcut("2")
-                Button("Split") { select(.split) }.keyboardShortcut("3")
-                Divider()
-                Button("Find Session") { searchRequest += 1 }.keyboardShortcut("f").disabled(!demo)
-                Button("Focus Composer") { composeRequest += 1 }.keyboardShortcut("l")
-                if demo {
-                    Button("Previous Session") { desk.select(desk.selected - 1) }
-                        .disabled(desk.selected == 0).keyboardShortcut("[")
-                    Button("Next Session") { desk.select(desk.selected + 1) }
-                        .disabled(desk.selected == desk.sessions.count - 1).keyboardShortcut("]")
-                    Divider()
-                    Button("Previous Event") { desk.sessions[desk.selected].move(by: -1) }
-                        .keyboardShortcut(.upArrow, modifiers: [.option, .command])
-                    Button("Next Event") { desk.sessions[desk.selected].move(by: 1) }
-                        .keyboardShortcut(.downArrow, modifiers: [.option, .command])
-                    Button("Jump to Latest") { desk.sessions[desk.selected].move(by: desk.sessions[desk.selected].events.count) }
-                        .keyboardShortcut("j")
+            SessionMenu(searchRequest: $searchRequest, composeRequest: $composeRequest)
+        }
+        // A reference is a projection of an existing fictional session, not
+        // another Desk, owner, transport, composer or clock. The scene value
+        // contains only a sample ID and window nonce, never a grant or row.
+        WindowGroup("Reading reference", id: "sample-reference", for: SampleReference.self) { $key in
+            if demo, let key, let index = desk.sessions.firstIndex(where: { $0.id == key.session }) {
+                ReferenceReader(source: desk.sessions[index]) {
+                    guard demo else { return nil }
+                    return desk.sessions.first { $0.id == key.session }
                 }
+                .frame(minWidth: 640, minHeight: 400).tint(.tide)
+                .environment(\.openURL, OpenURLAction { _ in .discarded })
+            } else {
+                ContentUnavailableView("No sample selected", systemImage: "lock")
+            }
+        }.defaultSize(width: 820, height: 660)
+    }
+}
+
+private struct SessionMenu: Commands {
+    @Binding var searchRequest: Int
+    @Binding var composeRequest: Int
+    @FocusedValue(\.sessionTarget) private var target
+    @FocusedValue(\.sampleMovement) private var move
+
+    var body: some Commands {
+        CommandMenu("Session") {
+            Group {
+                Button("Chat") { target?.select(.chat) }.keyboardShortcut("1")
+                Button("Terminal") { target?.select(.terminal) }.keyboardShortcut("2")
+                Button("Split") { target?.select(.split) }.keyboardShortcut("3")
+            }.disabled(target == nil)
+            Divider()
+            Button(workspace == nil ? "Find in Conversation" : "Find Session") {
+                if target?.hasEditor == true { searchRequest += 1 }
+            }.keyboardShortcut("f").disabled(target?.hasEditor != true)
+            Button("Focus Composer") {
+                if target?.hasEditor == true { composeRequest += 1 }
+            }.keyboardShortcut("l").disabled(target?.hasEditor != true)
+            if let desk = workspace {
+                Button("Previous Session") { desk.wrappedValue.select(desk.wrappedValue.selected - 1) }
+                    .disabled(desk.wrappedValue.selected == 0).keyboardShortcut("[")
+                Button("Next Session") { desk.wrappedValue.select(desk.wrappedValue.selected + 1) }
+                    .disabled(desk.wrappedValue.selected == desk.wrappedValue.sessions.count - 1).keyboardShortcut("]")
+            }
+            if sample {
+                Divider()
+                Group {
+                    Button("Previous Event") { move?(-1) }.keyboardShortcut(.upArrow, modifiers: [.option, .command])
+                    Button("Next Event") { move?(1) }.keyboardShortcut(.downArrow, modifiers: [.option, .command])
+                    Button("Jump to Latest") { move?(.max) }.keyboardShortcut("j")
+                }.disabled(move == nil)
             }
         }
     }
 
-    private func select(_ value: Mode) {
-        if demo { desk.sessions[desk.selected].mode = value } else { mode = value }
+    private var workspace: Binding<Desk>? {
+        guard case let .workspace(desk) = target else { return nil }
+        return desk
+    }
+
+    private var sample: Bool {
+        switch target {
+        case .workspace, .reference: return true
+        default: return false
+        }
     }
 }
 

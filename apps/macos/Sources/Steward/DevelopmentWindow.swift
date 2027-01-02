@@ -46,7 +46,7 @@ final class DevelopmentConnection: ObservableObject {
     private(set) var verifyBookmark: (() throws -> Bool)?
     static let verifying = CommandLine.arguments.contains("--verify-development")
 
-    func run() async {
+    private func load() {
         do {
             #if STEWARD_WINDOW_CHECK
             let purpose = Enrollment.Purpose.rehearsal
@@ -82,6 +82,11 @@ final class DevelopmentConnection: ObservableObject {
             message = "Check enrollment, Keychain access and other open copies of Steward."
             return
         }
+    }
+
+    func run() async {
+        if session == nil { load() }
+        guard session != nil else { return }
         defer { disconnect() }
         var failures = 0
         while !Task.isCancelled && !stopped {
@@ -221,12 +226,45 @@ final class DevelopmentConnection: ObservableObject {
     }
 }
 
-struct DevelopmentWindow: View {
+/// Keep one vault owner for the window. A visit to the fictional workspace
+/// withdraws the reader without creating a second connection or resetting a
+/// preview. Only the development child receives this object.
+struct DevelopmentHost<Content: View>: View {
     @StateObject private var connection = DevelopmentConnection()
+    @ViewBuilder let content: (DevelopmentConnection) -> Content
+
+    var body: some View {
+        ZStack { content(connection) }
+            .task { await connection.run() }
+    }
+}
+
+struct DevelopmentWindow: View {
+    @ObservedObject var connection: DevelopmentConnection
     @Binding var mode: Mode
+    let searchRequest: Int
     let composeRequest: Int
     let showLab: () -> Void
     @FocusState private var focus: Bool
+    @State private var finding = false
+    @State private var previewing = false
+    @State private var searchVisit: ReadingTranscript.Match?
+
+    private var canFind: Bool {
+        guard !previewing, let session = connection.session else { return false }
+        return session.visible && !session.behind && session.reading != nil && !DevelopmentConnection.verifying
+    }
+
+    private var canVisitSamples: Bool {
+        !finding && !previewing && !connection.sending && !connection.limit && !connection.stopped &&
+            !DevelopmentConnection.verifying && connection.session?.composing != true
+    }
+
+    private func visitSamples() {
+        guard canVisitSamples else { return }
+        connection.suspend(true)
+        showLab()
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -235,13 +273,18 @@ struct DevelopmentWindow: View {
                     if connection.preview != nil {
                         Text("Fictional · in memory").foregroundStyle(.orange).bold()
                         Button("Disconnect") { connection.disconnect() }
-                        Button("Development lab", action: showLab)
+                        Button("Development lab", action: visitSamples).disabled(!canVisitSamples)
                     }
                     if session.snapshot != nil {
                         Label("Saved Pi snapshot · terminal owns the session", systemImage: "clock")
                             .fontWeight(.semibold).fixedSize()
                     }
                     Label(connection.message, systemImage: session.visible ? "lock.fill" : "wifi.slash")
+                    if let feed = session.reading, let position = session.timelineAnchor,
+                       let index = feed.displayIndex(of: position), feed.displayed.count > index + 1 {
+                        Text("\(feed.displayed.count - index - 1) later").monospacedDigit()
+                            .foregroundStyle(.secondary).help("Rows below your saved reading position · ⌘J")
+                    }
                     Spacer()
                     if let receipt = session.receiptTitle {
                         Text(receipt).fontWeight(.medium)
@@ -256,8 +299,9 @@ struct DevelopmentWindow: View {
                 Brand().frame(width: 72, height: 72)
                 Text("Steward development").font(.system(size: 29, weight: .semibold, design: .serif)).padding(.top, 22)
                 Text(connection.message).foregroundStyle(.secondary).padding(.top, 8)
-                Button("Open fictional Development lab", action: showLab)
+                Button("Open fictional Development lab", action: visitSamples)
                     .buttonStyle(.borderedProminent).controlSize(.large).padding(.top, 24)
+                    .disabled(!canVisitSamples)
                 Text("Practice with sample messages. No agent or project access.").font(.caption)
                     .foregroundStyle(.secondary).padding(.top, 12)
                 Spacer()
@@ -271,9 +315,26 @@ struct DevelopmentWindow: View {
                     ForEach(Mode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }.pickerStyle(.segmented).frame(width: 245)
                     .help("Chat ⌘1   Terminal ⌘2   Split ⌘3")
+                Button { finding = true } label: { Label("Find and navigate", systemImage: "magnifyingglass") }
+                    .keyboardShortcut("k").disabled(!canFind).help("Find ⌘F · View and review commands ⌘K")
+                #if !STEWARD_WINDOW_CHECK
+                if connection.preview == nil && !DevelopmentConnection.verifying {
+                    Button(action: visitSamples) {
+                        Label("Fictional workspace", systemImage: "testtube.2")
+                    }.disabled(!canVisitSamples)
+                        .help("Explore fictional projects and personal objectives · pauses this reader only")
+                }
+                #endif
             }
         }
-        .task { await connection.run() }
+        .sheet(isPresented: $finding) {
+            DevelopmentFinder(connection: connection, reader: connection.reader, mode: $mode) { match in
+                searchVisit = match
+            }.id(connection.reader)
+        }
+        .onChange(of: searchRequest) { if canFind { finding = true } }
+        .onChange(of: connection.reader) { finding = false; searchVisit = nil }
+        .onChange(of: connection.generation) { previewing = false }
         #if !STEWARD_WINDOW_CHECK
         .task {
             if DevelopmentConnection.verifying { await verifyDevelopment() }
@@ -284,7 +345,7 @@ struct DevelopmentWindow: View {
         #endif
         .onDisappear { connection.suspend(true) }
         .onAppear { connection.suspend(false) }
-        .onChange(of: composeRequest) { focus = true }
+        .onChange(of: composeRequest) { if !finding { previewing = false; focus = true } }
         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.willSleepNotification)) { _ in connection.suspend(true) }
         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)) { _ in connection.suspend(false) }
     }
@@ -368,8 +429,8 @@ struct DevelopmentWindow: View {
         }
         return TranscriptSurface(identity: connection.reader, transcript: session.reading,
                                  mode: mode, anchor: session.timelineAnchor ?? session.anchor,
-                                 sample: connection.preview != nil, progress: session.progress, followLatest: follow,
-                                 shortcutRevision: [token, access.projection],
+                                  sample: connection.preview != nil, progress: session.progress, followLatest: follow,
+                                  shortcutRevision: [token, access.projection], searchVisit: searchVisit,
                                  resolve: resolve, pin: { entry in
             if resolve(entry) != nil { connection.pin(entry.id, from: token) }
         }, edit: access.canEdit && !connection.sending && !connection.limit ? edit : nil,
@@ -403,20 +464,213 @@ struct DevelopmentWindow: View {
                     Text("Save your new text and clear the composer to restore the rejected draft.")
                 } else { Text("Return for a new line").foregroundStyle(.secondary) }
                 Spacer()
+                Button("Preview") {
+                    guard id == connection.generation, !finding, !connection.sending else { return }
+                    previewing = true
+                }.disabled(session.draft.isEmpty || connection.limit || finding || connection.sending)
+                    .help("Preview this draft as Markdown")
                 if session.canRestore && !connection.limit {
                     Button("Restore rejected draft") { connection.recover(from: access, generation: id) }
                 }
-                Button("Send  ⌘↩") { connection.send(intent) }
-                    .buttonStyle(.borderedProminent).keyboardShortcut(.return, modifiers: .command)
-                    .disabled(intent == nil || connection.sending || connection.limit)
+                Button("Send  ⌘↩") { if !finding && !previewing { connection.send(intent) } }
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(focus ? KeyboardShortcut(.return, modifiers: .command) : nil)
+                    .disabled(finding || previewing || intent == nil || connection.sending || connection.limit)
                     // SwiftUI can retain an earlier shortcut action while the
                     // button stays enabled. Rebind just that button, never the editor.
                     .id(intent)
             }.font(.callout)
         }
+        .sheet(isPresented: $previewing, onDismiss: { focus = true }) {
+            let text = session.draft
+            let blocks = Block.parse(text)
+            VStack(alignment: .leading, spacing: 14) {
+                HStack {
+                    Text("Draft preview").font(.headline)
+                    Spacer()
+                    Button("Back to editing") { previewing = false }.keyboardShortcut(.cancelAction)
+                }
+                Divider()
+                ScrollView {
+                    MarkdownBody(blocks: blocks, size: 16) { index in
+                        guard previewing, connection.generation == id, connection.session === session,
+                              session.draft.utf8.elementsEqual(text.utf8), blocks.indices.contains(index),
+                              case let .code(_, source) = blocks[index] else { return nil }
+                        return source
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }.padding(20).frame(width: 600, height: 420)
+                .environment(\.openURL, OpenURLAction { _ in .discarded })
+        }
         // Reconnects still accept drafts. A terminal storage fault cannot.
         .disabled(connection.stopped)
         .padding(12).background(.background, in: RoundedRectangle(cornerRadius: 14))
             .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.secondary.opacity(0.3))).padding()
+    }
+}
+
+/// Local to this projection. Only a temporary reading visit leaves the sheet.
+/// No history index, excerpts, queries or new bookmarks are saved.
+private struct DevelopmentFinder: View {
+    @ObservedObject var connection: DevelopmentConnection
+    let reader: UUID
+    @Binding var mode: Mode
+    let visit: (ReadingTranscript.Match) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @FocusState private var focus: Bool
+    @State private var query = ""
+    @State private var filter = ReadingTranscript.ActivityFilter.all
+    @State private var cursor = 0
+    @State private var selection: Int?
+    @State private var results: Results?
+
+    private struct Request: Equatable {
+        let projection: UUID
+        let filter: ReadingTranscript.ActivityFilter
+        let phrase: String
+        let after: Int
+    }
+    private struct Results {
+        let request: Request
+        let matches: [ReadingTranscript.Match]
+        let next: Int?
+    }
+
+    private var request: Request? {
+        guard reader == connection.reader, let session = connection.session, session.visible, !session.behind,
+              let feed = session.reading else { return nil }
+        return Request(projection: feed.revision, filter: filter,
+                       phrase: query.trimmingCharacters(in: .whitespacesAndNewlines), after: cursor)
+    }
+
+    var body: some View {
+        let key = request
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("Development").font(.headline)
+                Spacer()
+                Picker("Show", selection: $mode) {
+                    ForEach(Mode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }.pickerStyle(.segmented).fixedSize()
+            }
+            Picker("Review", selection: $filter) {
+                ForEach(ReadingTranscript.ActivityFilter.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            }.pickerStyle(.segmented).labelsHidden()
+            TextField(filter == .all ? "Find messages and receipts" : "Filter \(filter.rawValue.lowercased())", text: $query)
+                .textFieldStyle(.roundedBorder).focused($focus).autocorrectionDisabled()
+                .onKeyPress(.upArrow) { move(-1) }
+                .onKeyPress(.downArrow) { move(1) }
+                .onSubmit { if let key { open(selection, for: key) } }
+            if let key {
+                if let results, results.request == key {
+                    Text(key.filter == .edits ? "Edit and write receipts · file names and diffs aren’t shared here" :
+                            key.filter == .checks ? "Check receipts · a successful runner exit alone doesn’t verify tests" :
+                            key.filter == .attention ? "Failed, declined or unresolved activity" :
+                            key.phrase.isEmpty ? "Recent activity" : "Matching messages and receipts")
+                        .font(.callout).foregroundStyle(.secondary)
+                    if results.matches.isEmpty {
+                        ContentUnavailableView(key.phrase.isEmpty ? "No activity yet" : "No visible matches",
+                                               systemImage: "magnifyingglass")
+                    } else {
+                        ScrollViewReader { scroll in
+                            List(selection: $selection) {
+                                ForEach(results.matches) { match in
+                                    if let row = resolve(match) {
+                                        Button { open(match.id, for: key) } label: {
+                                            resultLabel(row)
+                                        }.buttonStyle(.plain).tag(match.id)
+                                    }
+                                }
+                            }.onKeyPress(.return) { open(selection, for: key); return .handled }
+                                .onChange(of: selection) { if let selection { scroll.scrollTo(selection) } }
+                        }
+                    }
+                } else { ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity) }
+            } else { ContentUnavailableView("History unavailable", systemImage: "lock") }
+            HStack {
+                Button("Close") { dismiss() }.keyboardShortcut(.cancelAction)
+                Spacer()
+                if cursor > 0 { Button("First results") { cursor = 0 } }
+                if let results, results.request == key, let next = results.next {
+                    Button("More results") { if results.request == request { cursor = next } }
+                }
+            }
+        }
+        .frame(width: 530, height: 428).padding(20)
+        .onAppear { focus = true }
+        .onChange(of: query) { cursor = 0 }
+        .onChange(of: filter) { cursor = 0; focus = true }
+        .onChange(of: key?.projection) { cursor = 0 }
+        .task(id: key) {
+            selection = nil
+            results = nil
+            guard let key else { return }
+            await search(key)
+        }
+    }
+
+    private func resultLabel(_ row: ReadingTranscript.Row) -> some View {
+        HStack(alignment: .firstTextBaseline) {
+            Text("#\(row.id)").monospacedDigit().foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 3) {
+                if let status = row.status {
+                    Text(verbatim: status.title).fontWeight(.medium)
+                    if row.entry.role == .tool {
+                        Text(verbatim: status.detail).foregroundStyle(.secondary).lineLimit(2)
+                    }
+                }
+                if row.entry.role != .tool || row.entry.evidence == nil {
+                    Text(verbatim: String(row.entry.source.prefix(160))).lineLimit(2)
+                }
+            }
+            Spacer(minLength: 8)
+            if let receipt = row.result { Text("Receipt #\(receipt.id)").font(.caption).foregroundStyle(.secondary) }
+        }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+    }
+
+    private func move(_ delta: Int) -> KeyPress.Result {
+        guard let results, results.request == request, !results.matches.isEmpty else { return .ignored }
+        let index = results.matches.firstIndex { $0.id == selection } ?? (delta > 0 ? -1 : results.matches.count)
+        selection = results.matches[min(results.matches.count - 1, max(0, index + delta))].id
+        return .handled
+    }
+
+    private func resolve(_ match: ReadingTranscript.Match) -> ReadingTranscript.Row? {
+        guard reader == connection.reader, let session = connection.session, !session.behind,
+              let feed = session.reading else { return nil }
+        let access = session.readingAccess
+        return match.resolve(in: feed) { session.source(for: $0, from: access) }
+    }
+
+    private func open(_ position: Int?, for key: Request) {
+        guard request == key, let results, results.request == key,
+              let match = results.matches.first(where: { position == nil || $0.id == position }),
+              resolve(match) != nil else { return }
+        visit(match)
+        dismiss()
+    }
+
+    @MainActor private func search(_ key: Request) async {
+        if !key.phrase.isEmpty {
+            do { try await Task.sleep(for: .milliseconds(160)) } catch { return }
+        }
+        guard !Task.isCancelled, request == key, let session = connection.session else { return }
+        var matches: [ReadingTranscript.Match] = []
+        var next: Int? = key.after
+        while let offset = next, matches.count < 20 {
+            guard !Task.isCancelled, request == key, let feed = session.reading else { return }
+            if key.filter == .all && !key.phrase.isEmpty {
+                let page = session.findVisible(key.phrase, after: offset, limit: 20 - matches.count)
+                matches += page.positions.compactMap { feed.match(at: $0) }
+                next = page.next
+            } else {
+                let page = feed.reviewPage(key.filter, phrase: key.phrase, after: offset, limit: 20 - matches.count)
+                matches += page.matches
+                next = page.next
+            }
+            if next != nil { await Task.yield() }
+        }
+        guard !Task.isCancelled, request == key else { return }
+        results = Results(request: key, matches: matches, next: next)
     }
 }
